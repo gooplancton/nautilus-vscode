@@ -36,6 +36,19 @@ export type SessionEvent =
       attempt: number;
       needsGrading: boolean;
     }
+  // ---- guided tasks
+  | {
+      type: 'plan_approved';
+      decisions: { id: string; question: string; choice: string; comment?: string }[];
+      steps: { id: string; title: string; author: string }[];
+      comment?: string;
+    }
+  | { type: 'plan_changes_requested'; comment: string }
+  | { type: 'decision_made'; stepId: string; decisionId: string; question: string; choice: string; comment?: string }
+  | { type: 'change_approved'; stepId: string; title: string; next?: { id: string; title: string; author: string } }
+  | { type: 'changes_requested'; stepId: string; title: string; comment: string; files: string[] }
+  | { type: 'step_reverted'; stepId: string; title: string; comment?: string; files: string[] }
+  | { type: 'your_change_submitted'; stepId: string; title: string; author: string; note?: string; files: string[]; patch: string }
   | {
       type: 'user_question';
       questionId: string;
