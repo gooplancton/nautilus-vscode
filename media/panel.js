@@ -70,14 +70,48 @@
     );
   }
 
+  /** True when the learner's actions reach an agent right away. */
+  const agentConnected = (m) => !!(m.opencode?.state === 'connected' && m.opencode.link) || m.agentListening;
+
   function agentBadge(m) {
-    if (!m.mcp) return h('div', { class: 'agent off' }, 'MCP server off');
+    const oc = m.opencode;
+    if (oc) {
+      if (oc.state === 'connected' && oc.link) {
+        const name = oc.link.title || oc.link.id;
+        return h(
+          'button',
+          { class: `agent link-chip ${oc.link.busy ? 'busy' : 'on'}`, title: `Linked to opencode session ${oc.link.id}. Click to change.`, onclick: () => post({ kind: 'linkSession' }) },
+          h('span', { class: 'dot' }),
+          h('span', { class: 'session-name' }, name),
+          oc.link.busy ? ' · working…' : ' · idle',
+        );
+      }
+      if (oc.state === 'connected') {
+        return h('button', { class: 'agent link-chip', title: `opencode ${oc.version ?? ''}`, onclick: () => post({ kind: 'linkSession' }) }, h('span', { class: 'dot' }), 'Link opencode session');
+      }
+      if (!m.agentListening) {
+        return h(
+          'button',
+          { class: 'agent link-chip off', title: oc.error ? `opencode: ${oc.error}. Click to retry.` : 'Looking for opencode… Click to retry.', onclick: () => post({ kind: 'retryOpencode' }) },
+          h('span', { class: 'dot' }),
+          'opencode not running',
+        );
+      }
+    }
+    if (!m.mcp && !m.agentListening) return h('div', { class: 'agent off' }, 'No agent connected');
     return h(
       'div',
-      { class: `agent ${m.agentListening ? 'on' : ''}`, title: m.mcp },
+      { class: `agent ${m.agentListening ? 'on' : ''}`, title: m.mcp ?? '' },
       h('span', { class: 'dot' }),
       m.agentListening ? 'Agent listening' : 'Agent not listening',
     );
+  }
+
+  /** "Waiting for…" text, aware of how the agent is connected. */
+  function waitingText(m, what) {
+    const link = m.opencode?.state === 'connected' && m.opencode.link;
+    if (link) return link.busy ? `⏳ Sent to your agent in opencode. It's working on it…` : `⏳ Sent to your agent in opencode.`;
+    return `⏳ Waiting for your agent to ${what}…`;
   }
 
   // ----------------------------------------------------------- walkthrough
@@ -160,7 +194,7 @@
           ),
         );
       case 'quiz':
-        return quizView(b, step);
+        return quizView(b, step, m);
       case 'exercise':
         return exerciseView(b, step, m);
       case 'command':
@@ -175,7 +209,7 @@
     }
   }
 
-  function quizView(b, step) {
+  function quizView(b, step, m) {
     const p = b.progress;
     const draftKey = `quiz:${step.id}:${b.index}`;
     const answered = !!p;
@@ -189,7 +223,7 @@
         oninput: (e) => { drafts[draftKey] = e.target.value; saveDrafts(); },
       });
       body.push(ta);
-      if (p?.status === 'awaiting-grade') body.push(h('div', { class: 'status pending' }, '⏳ Waiting for your agent to grade this answer…'));
+      if (p?.status === 'awaiting-grade') body.push(h('div', { class: 'status pending' }, waitingText(m, 'grade this answer')));
       body.push(
         h('button', {
           onclick: () => {
@@ -252,14 +286,14 @@
     for (const hint of b.hintsHtml) body.push(h('div', { class: 'hint' }, h('strong', {}, '💡 Hint'), md(hint)));
     const statusText = {
       todo: null,
-      submitted: '⏳ Submitted. Waiting for your agent to review…',
+      submitted: waitingText(m, 'review it'),
       passed: '✓ Passed',
       failed: '✗ Needs another look',
       done: '✓ Marked as done',
     }[p.status];
     if (statusText) body.push(h('div', { class: `status ${p.status === 'passed' || p.status === 'done' ? 'ok' : p.status === 'failed' ? 'bad' : 'pending'}` }, statusText));
     if (p.feedbackHtml) body.push(md(p.feedbackHtml, 'md feedback'));
-    if (p.status === 'submitted' && !m.agentListening) {
+    if ((p.status === 'submitted') && !agentConnected(m)) {
       body.push(
         h('div', { class: 'muted small' }, 'Your agent is not listening right now. ',
           h('button', { class: 'link-btn', onclick: () => post({ kind: 'copyAgentPrompt', block: b.index }) }, 'Copy a prompt'),
@@ -295,7 +329,7 @@
     const key = 'ask';
     const ta = h('textarea', {
       rows: 2,
-      placeholder: m.agentListening ? 'Ask your agent about this step…' : 'Ask a question (your agent picks it up when it listens)…',
+      placeholder: agentConnected(m) ? 'Ask your agent about this step…' : 'Ask a question (your agent picks it up when it connects)…',
       value: drafts[key] ?? '',
       oninput: (e) => { drafts[key] = e.target.value; saveDrafts(); },
       onkeydown: (e) => {

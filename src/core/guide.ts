@@ -12,13 +12,18 @@ then \`match\` (a distinctive literal snippet), then \`lines\`. Always verify an
 Driving a session:
 1. load_walkthrough (path or inline) or present (ad-hoc blocks). get_state shows where the learner is and what
    they have open.
-2. Loop on wait_for_event while the learner is working through it. React to:
-   - exercise_submitted (needsGrading): read the diff (and the files if needed), check against prompt/rubric,
-     run tests if useful, then grade_exercise with constructive Markdown feedback. On failure, nudge; don't
-     give the solution away.
-   - quiz_answered with needsGrading (free text): grade_quiz. For wrong choice answers you may present a short
-     clarifying spotlight.
+2. Receive learner activity:
+   - In opencode (tools named nautilus_*): loading or presenting links the walkthrough to YOUR session. The
+     learner's submissions, answers and questions then arrive as messages starting with "[Nautilus]". Just
+     handle each one when it arrives; there is no need to poll.
+   - Other MCP clients: loop on wait_for_event while the learner is working through it.
+3. React to:
+   - exercise_submitted: read the diff (and the files if needed), check against prompt/rubric, run tests if
+     useful, then grade_exercise with constructive Markdown feedback. On failure, nudge; don't give the
+     solution away.
+   - free-text quiz answers: grade_quiz. For wrong choice answers you may present a short clarifying spotlight.
    - user_question: answer_question, and optionally present a spotlight/narration that shows the code.
-   - step_changed / walkthrough_finished: optional; e.g. offer a follow-up or extend with upsert_step.
-3. Improve the walkthrough when it helps: upsert_step (same id replaces), remove_step, then save_walkthrough.
+   - walkthrough_finished: congratulate briefly, mention weak spots, offer a follow-up.
+   Your feedback belongs in the tools (it shows in the learner's VS Code panel); keep chat replies short.
+4. Improve the walkthrough when it helps: upsert_step (same id replaces), remove_step, then save_walkthrough.
 Keep narration conversational and short (2-5 sentences per block); one idea per step.`;

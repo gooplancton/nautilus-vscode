@@ -38,28 +38,13 @@ Run **Nautilus: Install Authoring Skill into Workspace** in the target repo and 
 
 Then ask: *"Make me a walkthrough of how a request flows through the API layer."*
 
-### 3. Connect the agent over MCP (optional, recommended)
+### 3. Connect your agent
 
-The extension runs a Streamable-HTTP MCP server on `http://127.0.0.1:7337/mcp` (localhost only, with DNS-rebinding protection). **Nautilus: Copy MCP Config for Agent** copies a ready-made snippet. For opencode:
+**opencode v2: nothing to configure.** With opencode running, the extension finds the shared local opencode service on its own (the same discovery and auth the official `@opencode/client` uses). It then registers the Nautilus tools into opencode for this folder, so they show up as `nautilus_*` in any session started in this folder. The status chip in the panel header shows the connection.
 
-```bash
-opencode mcp add nautilus --url http://127.0.0.1:7337/mcp
-```
+**Other agents** (Claude Code, Copilot, Cursor, or opencode v1) use the HTTP MCP server on `http://127.0.0.1:7337/mcp` (localhost only, with DNS-rebinding protection). **Nautilus: Copy MCP Config for Agent** copies a ready-made snippet. These agents receive learner activity by long-polling `wait_for_event`.
 
-or in `opencode.json`:
-
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "mcp": { "servers": { "nautilus": { "type": "remote", "url": "http://127.0.0.1:7337/mcp", "oauth": false } } }
-}
-```
-
-(Older opencode versions put servers directly under `"mcp"` with `"enabled": true`.)
-
-With MCP connected, ask your agent: *"Tutor me through the checkout walkthrough."* It will load the walkthrough and listen for your answers. The panel shows a green **Agent listening** dot while it does.
-
-> One MCP server per VS Code window: if you use several windows, set `nautilus.mcp.port` per workspace. Set `nautilus.mcp.token` to require `Authorization: Bearer <token>`.
+> If you once added `nautilus` to `opencode.json` by hand, remove it, or you'll get the tools twice.
 
 ### 4. Narration voice
 
@@ -71,6 +56,35 @@ Default is the OS voice, free and offline: macOS `say`, Windows SAPI, Linux `spd
 
 Any command that reads text from stdin works. Other settings: `nautilus.tts.engine` (`auto`/`os`/`command`/`off`), `nautilus.tts.voice`, `nautilus.tts.rate`, `nautilus.tts.autoplay`. Cloud engines plug in by implementing `TtsEngine` in `src/vscode/tts.ts`.
 
+## The feedback loop with opencode
+
+A walkthrough is tied to an **opencode session**, and the two drive each other:
+
+```
+ opencode session ── nautilus_* tool calls (carry the session id) ──▶ VS Code: spotlight, narration, steps, grades
+        ▲                                                                   │
+        └──── [Nautilus] messages: submissions (with diff), answers, ◀──────┘
+              questions; busy/idle state flows back to the panel
+```
+
+- **Linking.** When the agent calls `nautilus_load_walkthrough` or `nautilus_present`, its session becomes the owner of the walkthrough. You can also link from VS Code: click the status chip in the panel header (or run **Nautilus: Link Walkthrough to opencode Session…**) to pick a session in this folder, or **start a new tutor session**. VS Code remembers the link per walkthrough file, so reopening the walkthrough reconnects it.
+- **Learner → agent.** Your actions become messages in that session, via opencode's `POST /api/session/:id/synthetic`. Each has a short transcript label such as *"Nautilus: exercise submitted (attempt 2)"* and is delivered as `queue`, so it never interrupts the agent mid-task. What's sent, and whether it wakes the agent, is set per event in `nautilus.opencode.notify`:
+
+  | event | default |
+  |---|---|
+  | exercise submitted (diff, rubric, your note) | `wake` |
+  | free-text answer to grade | `wake` |
+  | question typed in the panel | `wake` |
+  | walkthrough finished | `wake` |
+  | multiple-choice result | `context` (in the agent's inbox for its next turn, with no extra run) |
+  | walkthrough opened | `context` |
+  | step changes | `off` |
+
+- **Agent → learner.** The agent answers with the tools (`grade_exercise`, `grade_quiz`, `answer_question`, `present`, `upsert_step`…). Results land in the panel next to the code.
+- **Status.** The panel and status bar show the linked session and whether its agent is working, from opencode's event stream. If a message can't be delivered, it falls back to the `wait_for_event` queue, so nothing is lost.
+
+Settings: `nautilus.opencode.enabled`, `nautilus.opencode.url` (empty = auto-discover the shared service; for a custom server, store its password with **Nautilus: Set opencode Server Password**), `nautilus.opencode.notify`.
+
 ## MCP tools
 
 | Tool | Purpose |
@@ -81,14 +95,14 @@ Any command that reads text from stdin works. Other settings: `nautilus.tts.engi
 | `goto_step` | Navigate (`index`, `id`, `next`/`prev`/`first`/`last`) |
 | `upsert_step`, `remove_step` | Edit and extend the walkthrough live (same `id` replaces) |
 | `present` | Show ad-hoc blocks right now as a temporary "live" step (also works with nothing loaded) |
-| `wait_for_event` | Long-poll for `quiz_answered`, `exercise_submitted`, `user_question`, `step_changed`, `walkthrough_finished`… |
+| `wait_for_event` | Long-poll for `quiz_answered`, `exercise_submitted`, `user_question`, `step_changed`, `walkthrough_finished`… (HTTP only. In opencode these are pushed instead) |
 | `grade_exercise`, `grade_quiz`, `answer_question` | Respond to the learner |
 
-MCP is client-initiated, so learner actions are queued and the agent long-polls `wait_for_event`. If the agent isn't listening when you submit, the panel offers a **Copy a prompt** button to paste into your agent.
+Over plain MCP the server can't push, so learner actions are queued for `wait_for_event`. If no agent is connected when you submit, the panel offers a **Copy a prompt** button to paste into your agent.
 
 ## Commands & keys
 
-**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Copy MCP Config**, **Install Authoring Skill**, **Restart MCP Server**, **Show Log**.
+**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Set opencode Server Password**, **Copy MCP Config**, **Install Authoring Skill**, **Restart MCP Server**, **Show Log**.
 
 ## Architecture
 
@@ -97,8 +111,13 @@ src/core/        vscode-free, unit-tested under plain Node
   schema.ts      zod schemas: source of truth for types, JSON Schema, MCP tool inputs
   session.ts     walkthrough state machine (navigation, editing, quiz/exercise progress, questions)
   events.ts      learner-event queue + long-poll
+  tools.ts       transport-neutral tool definitions (shared by both transports)
   mcpServer.ts   stateless Streamable-HTTP MCP server over the Session
+  notify.ts      learner event → agent message formatting + per-event policy
   guide.ts       agent protocol text
+src/opencode/
+  bridge.ts      opencode v2: service discovery, client-MCP tool registration,
+                 session linking, synthetic-message delivery, busy/idle tracking
 src/vscode/      editor side effects
   anchors.ts     symbol → match → lines resolution
   spotlight.ts   dimming / highlight / inline-note decorations
@@ -111,7 +130,8 @@ skills/          SKILL.md for agents
 ```
 
 ```bash
-npm test         # session + MCP server tests (real MCP client over HTTP)
+npm test         # session, MCP server (real MCP client over HTTP), and the opencode bridge
+                 # (real @opencode/client against a fake v2 server built from the OpenAPI contract)
 npm run build    # esbuild bundle → dist/
 npm run schema   # regenerate schema/walkthrough.schema.json
 ```

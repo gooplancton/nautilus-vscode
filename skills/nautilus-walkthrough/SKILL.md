@@ -69,17 +69,21 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
 - **Exercises are small and real.** Have the learner change behaviour in a way that confirms their mental model: add a field end to end, add a validation, write a test for an edge case. List the `files` they'll edit, so the diff is scoped to them. Give 2–3 progressive `hints` (direction → location → near-solution). Include a `rubric` (hidden criteria for your review) and a `solution`. Suggest that they work on a scratch branch.
 - Use `highlight` to show breadth ("these 4 handlers all follow the same pattern") and `spotlight` to show depth.
 
-## Tutoring over MCP (when the `nautilus` tools are available)
+## Tutoring (the feedback loop)
 
-You can drive the walkthrough live while the learner goes through it:
+The walkthrough and your session form a loop: you drive the learner's VS Code with the `nautilus` tools, and the learner's activity comes back to you.
 
-- `get_state`: where the learner is, the current step, their progress and open questions, and what they have open or selected in the editor.
-- `wait_for_event` (long-poll): **call it in a loop** while the learner is in a walkthrough. React to each event:
-  - `exercise_submitted` (`needsGrading: true`): read the `diff` (and the files, if needed), check it against `prompt`/`rubric`, and run relevant tests if that's cheap. Then call `grade_exercise` with specific, encouraging Markdown feedback. If it fails, point at the problem and nudge, without handing over the solution.
-  - `quiz_answered`: for `free` answers (`needsGrading`), call `grade_quiz`. For a wrong choice answer, consider `present`ing a short clarifying spotlight.
-  - `user_question`: call `answer_question`. If showing code helps, follow up with `present` (a spotlight + narration). It appears as a temporary "live" step right after the current one.
-  - `step_changed` / `walkthrough_finished`: usually just keep listening. At the end, offer a follow-up walkthrough or exercise.
-- Improve as you go: if the learner struggles with a step, `upsert_step` a clearer version (the same `id` replaces it) or insert a bridging step, then `save_walkthrough`, so the file gets better for the next person.
-- `present` also works with no walkthrough loaded. Use it to answer "show me where X happens" ad hoc.
+**In opencode** (tools appear as `nautilus_*`; the extension registers them into opencode automatically):
+- Calling `load_walkthrough` or `present` **links the walkthrough to your session**. The learner can also link it, or start a tutor session, from VS Code.
+- From then on, the learner's exercise submissions, answers and panel questions **arrive in this session as messages that start with `[Nautilus]`**. The learner didn't type these; the extension did. Each one says which tool to answer with. Don't poll, and don't loop on anything: handle each message when it arrives.
+- Some `[Nautilus]` messages are context only (e.g. a multiple-choice result). Take them into account and move on.
 
-Stop looping when the learner says they're done or the walkthrough is finished and they've declined more.
+**Other agents**: call `get_state`, then loop on `wait_for_event` while the learner is in the walkthrough.
+
+How to respond:
+- `exercise_submitted`: read the diff (and the files, if needed), check it against the prompt and rubric, and run relevant tests if that's cheap. Then call `grade_exercise` with specific, encouraging Markdown feedback. If it fails, point at the problem and nudge, without handing over the solution.
+- A free-text answer to grade: call `grade_quiz` against the reference answer. For a wrong multiple-choice answer you may `present` a short clarifying spotlight.
+- A learner question: call `answer_question`. If showing code helps, follow up with `present` (a spotlight + narration), which appears as a temporary "live" step. `get_state` shows what they have open or selected.
+- `walkthrough_finished`: congratulate briefly, name any weak spots you saw, and offer a follow-up.
+- Your feedback belongs in the tools, because it shows up in the learner's VS Code panel next to the code. Keep chat replies to a line.
+- Improve as you go. If the learner struggles with a step, `upsert_step` a clearer version (the same `id` replaces it) or insert a bridging step, then `save_walkthrough`, so the file gets better for the next person.

@@ -15,6 +15,8 @@ export type PanelMessage =
   | { kind: 'runCommand'; block: number }
   | { kind: 'ask'; text: string }
   | { kind: 'copyAgentPrompt'; block?: number }
+  | { kind: 'linkSession' }
+  | { kind: 'retryOpencode' }
   | { kind: 'link'; href: string }
   | { kind: 'close' };
 

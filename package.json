@@ -1,8 +1,8 @@
 {
   "name": "nautilus-walkthroughs",
-  "displayName": "Nautilus — Interactive Code Walkthroughs",
+  "displayName": "Nautilus \u2014 Interactive Code Walkthroughs",
   "description": "Agent-authored, interactive walkthroughs of your codebase: spotlight, narration, quizzes and exercises. Agents can drive and edit them live over MCP.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "nautilus",
   "repository": {
     "type": "git",
@@ -48,7 +48,7 @@
     "commands": [
       {
         "command": "nautilus.open",
-        "title": "Open Walkthrough…",
+        "title": "Open Walkthrough\u2026",
         "category": "Nautilus",
         "icon": "$(book)"
       },
@@ -110,6 +110,17 @@
         "command": "nautilus.showLog",
         "title": "Show Log",
         "category": "Nautilus"
+      },
+      {
+        "command": "nautilus.linkSession",
+        "title": "Link Walkthrough to opencode Session\u2026",
+        "category": "Nautilus",
+        "icon": "$(link)"
+      },
+      {
+        "command": "nautilus.setOpencodePassword",
+        "title": "Set opencode Server Password",
+        "category": "Nautilus"
       }
     ],
     "menus": {
@@ -138,6 +149,11 @@
         {
           "command": "nautilus.open",
           "when": "view == nautilus.player",
+          "group": "navigation"
+        },
+        {
+          "command": "nautilus.linkSession",
+          "when": "view == nautilus.player && nautilus.active",
           "group": "navigation"
         }
       ]
@@ -213,7 +229,7 @@
         "nautilus.mcp.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Run the local MCP server so agents can drive walkthroughs."
+          "description": "Also run a local Streamable-HTTP MCP server for other agents (Claude Code, Copilot, Cursor\u2026). Not needed for opencode v2."
         },
         "nautilus.mcp.port": {
           "type": "number",
@@ -224,6 +240,95 @@
           "type": "string",
           "default": "",
           "description": "Optional bearer token required by the MCP server (Authorization: Bearer <token>)."
+        },
+        "nautilus.opencode.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Connect to the local **opencode v2** service: register the Nautilus tools into opencode for this folder and send the learner's answers, submissions and questions to the linked session."
+        },
+        "nautilus.opencode.url": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "opencode server URL. Leave empty to discover the shared local service automatically. For a custom server, set its password with **Nautilus: Set opencode Server Password**."
+        },
+        "nautilus.opencode.notify": {
+          "type": "object",
+          "additionalProperties": false,
+          "markdownDescription": "What to send to the linked opencode session. `wake` sends a message that starts the agent; `context` adds it to the session inbox without starting the agent (it reads it on its next turn); `off` doesn't send.",
+          "properties": {
+            "exercise_submitted": {
+              "type": "string",
+              "enum": [
+                "wake",
+                "context",
+                "off"
+              ],
+              "description": "Exercise submitted for review (diff included)."
+            },
+            "quiz_free": {
+              "type": "string",
+              "enum": [
+                "wake",
+                "context",
+                "off"
+              ],
+              "description": "Free-text quiz answer to grade."
+            },
+            "quiz_choice": {
+              "type": "string",
+              "enum": [
+                "wake",
+                "context",
+                "off"
+              ],
+              "description": "Multiple-choice answer (graded locally)."
+            },
+            "user_question": {
+              "type": "string",
+              "enum": [
+                "wake",
+                "context",
+                "off"
+              ],
+              "description": "Question typed in the panel."
+            },
+            "step_changed": {
+              "type": "string",
+              "enum": [
+                "wake",
+                "context",
+                "off"
+              ],
+              "description": "Learner moved to another step."
+            },
+            "walkthrough_loaded": {
+              "type": "string",
+              "enum": [
+                "wake",
+                "context",
+                "off"
+              ],
+              "description": "Learner opened a walkthrough linked to the session."
+            },
+            "walkthrough_finished": {
+              "type": "string",
+              "enum": [
+                "wake",
+                "context",
+                "off"
+              ],
+              "description": "Learner finished the walkthrough."
+            }
+          },
+          "default": {
+            "exercise_submitted": "wake",
+            "quiz_free": "wake",
+            "quiz_choice": "context",
+            "user_question": "wake",
+            "step_changed": "off",
+            "walkthrough_loaded": "context",
+            "walkthrough_finished": "wake"
+          }
         }
       }
     }
@@ -232,21 +337,24 @@
     "build": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
     "typecheck": "tsc --noEmit -p .",
-    "test": "tsc -p . && node --test out/test/*.test.js",
+    "test": "tsc -p . && node scripts/build.mjs --tests && node --test out/test/*.test.js",
     "schema": "npm run build && node scripts/gen-schema.cjs",
     "package": "npm run schema && npx @vscode/vsce package --no-dependencies --skip-license",
     "vscode:prepublish": "npm run schema"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@opencode/client": "^2.4.3",
     "diff": "^9.0.0",
     "markdown-it": "^15.0.3",
+    "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^20.19.43",
     "@types/vscode": "1.95",
+    "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
     "typescript": "^5.9.3"
   }

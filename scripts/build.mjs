@@ -1,18 +1,36 @@
+import { readdirSync } from 'node:fs';
 import * as esbuild from 'esbuild';
 
 const watch = process.argv.includes('--watch');
-const ctx = await esbuild.context({
-  entryPoints: { extension: 'src/extension.ts', core: 'src/core/schema.ts' },
+const tests = process.argv.includes('--tests');
+
+const common = {
   bundle: true,
-  outdir: 'dist',
   platform: 'node',
   format: 'cjs',
   target: 'node20',
-  external: ['vscode'],
+  // vscode is provided by the host; ws' native add-ons are optional.
+  external: ['vscode', 'bufferutil', 'utf-8-validate'],
   sourcemap: true,
-  minify: !watch,
-  logLevel: 'info',
-});
+  logLevel: tests ? 'warning' : 'info',
+};
+
+const options = tests
+  ? {
+      ...common,
+      entryPoints: readdirSync('src/test')
+        .filter((f) => f.endsWith('.test.ts'))
+        .map((f) => `src/test/${f}`),
+      outdir: 'out/test',
+    }
+  : {
+      ...common,
+      entryPoints: { extension: 'src/extension.ts', core: 'src/core/schema.ts' },
+      outdir: 'dist',
+      minify: !watch,
+    };
+
+const ctx = await esbuild.context(options);
 if (watch) {
   await ctx.watch();
 } else {

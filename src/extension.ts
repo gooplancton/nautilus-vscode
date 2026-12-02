@@ -9,7 +9,9 @@ import {
   parseWalkthrough,
   serializeWalkthrough,
 } from './core/schema';
+import { DEFAULT_POLICY, NotifyPolicy } from './core/notify';
 import { Session } from './core/session';
+import { OpencodeBridge } from './opencode/bridge';
 import { ResolvedLocation, resolveLocation, toRelative, toUri, workspaceRoot } from './vscode/anchors';
 import { ExerciseTracker } from './vscode/exercise';
 import { PanelMessage, WalkthroughPanel } from './vscode/panel';
@@ -46,6 +48,9 @@ class Controller implements vscode.Disposable, McpHost {
   private speaking = false;
   private lastWalkthrough?: NormalizedWalkthrough;
   private files: string[] = [];
+  private bridge?: OpencodeBridge;
+  /** The next walkthrough change comes from the learner opening a file (restore its opencode link). */
+  private pendingUserLoad = false;
 
   constructor(private readonly ctx: vscode.ExtensionContext) {
     this.tts = createTts(readTtsConfig(), (m) => this.log(m));
@@ -66,6 +71,9 @@ class Controller implements vscode.Disposable, McpHost {
         if (e.affectsConfiguration('nautilus.mcp')) {
           void this.restartMcp();
         }
+        if (e.affectsConfiguration('nautilus.opencode.enabled') || e.affectsConfiguration('nautilus.opencode.url')) {
+          void this.restartBridge();
+        }
       }),
       vscode.window.onDidCloseTerminal((t) => {
         if (t === this.terminal) {
@@ -79,6 +87,7 @@ class Controller implements vscode.Disposable, McpHost {
     this.registerCommands();
     void this.refreshFiles();
     void this.restartMcp();
+    void this.restartBridge();
   }
 
   // ------------------------------------------------------------ McpHost
@@ -99,6 +108,7 @@ class Controller implements vscode.Disposable, McpHost {
     }
     const wt = parseWalkthrough(json);
     this.exercises.reset();
+    this.pendingUserLoad = origin === 'user';
     this.session.load(wt, { filePath: toRelative(uri), origin });
     return wt;
   }
@@ -123,6 +133,15 @@ class Controller implements vscode.Disposable, McpHost {
     this.session.filePath = toRelative(uri);
     void this.refreshFiles();
     return this.session.filePath;
+  }
+
+  agentCalled(sessionID: string, claim: boolean): void {
+    this.bridge?.agentCalled(sessionID, claim);
+  }
+
+  extraState(): Record<string, unknown> {
+    const b = this.bridge;
+    return b ? { opencode: { state: b.state, linkedSession: b.link?.id, learnerEventsArePushedToYou: !!b.link } } : {};
   }
 
   editorContext(): unknown {
@@ -193,7 +212,12 @@ class Controller implements vscode.Disposable, McpHost {
       if (wt) {
         this.panel.reveal();
       }
+      // A link belongs to a walkthrough. Agent loads re-link right after (the
+      // calling session claims it); learner loads restore the remembered link.
+      const stored = wt && this.pendingUserLoad && this.session.filePath ? this.storedLink(this.session.filePath) : undefined;
+      void this.bridge?.setLink(stored, { announce: !!stored });
     }
+    this.pendingUserLoad = false;
     const step = this.session.currentStep;
     if (!wt || !step) {
       this.render();
@@ -289,6 +313,12 @@ class Controller implements vscode.Disposable, McpHost {
       mcp: this.mcp?.url,
       mcpError: this.mcpError,
       agentListening: s.events.agentListening,
+      opencode: this.bridge && {
+        state: this.bridge.state,
+        version: this.bridge.version,
+        error: this.bridge.error,
+        link: this.bridge.link && { id: this.bridge.link.id, title: this.bridge.link.title, busy: this.bridge.link.busy },
+      },
       tts: this.tts.name,
       files: this.files,
     };
@@ -367,12 +397,16 @@ class Controller implements vscode.Disposable, McpHost {
 
   private updateStatus(): void {
     const wt = this.session.walkthrough;
-    const listening = this.session.events.agentListening ? ' $(radio-tower)' : '';
+    const link = this.bridge?.link;
+    const listening = link ? (link.busy ? ' $(sync~spin)' : ' $(link)') : this.session.events.agentListening ? ' $(radio-tower)' : '';
     this.status.text = wt ? `$(mortar-board) ${this.session.index + 1}/${wt.steps.length}${listening}` : `$(mortar-board)${listening}`;
     this.status.tooltip = [
       wt ? `Nautilus: ${wt.title}` : 'Nautilus walkthroughs',
       this.mcp ? `MCP: ${this.mcp.url}` : `MCP: ${this.mcpError ?? 'disabled'}`,
-      this.session.events.agentListening ? 'Agent is listening' : 'Agent not listening',
+      this.bridge
+        ? `opencode: ${this.bridge.state}${link ? ` · linked to "${link.title ?? link.id}"${link.busy ? ' (working)' : ''}` : ' · not linked'}`
+        : 'opencode: disabled',
+      this.session.events.agentListening ? 'Agent is listening (MCP poll)' : '',
       `TTS: ${this.tts.name}`,
     ].join('\n');
     this.status.show();
@@ -440,6 +474,11 @@ class Controller implements vscode.Disposable, McpHost {
       }
       case 'ask':
         s.ask(m.text);
+        return;
+      case 'linkSession':
+        return this.pickSession();
+      case 'retryOpencode':
+        this.bridge ? this.bridge.retry() : void this.restartBridge();
         return;
       case 'copyAgentPrompt':
         await vscode.env.clipboard.writeText(this.agentPrompt(m.block));
@@ -526,6 +565,18 @@ class Controller implements vscode.Disposable, McpHost {
     reg('nautilus.installSkill', () => this.installSkill());
     reg('nautilus.restartMcp', () => this.restartMcp());
     reg('nautilus.showLog', () => this.out.show());
+    reg('nautilus.linkSession', () => this.pickSession());
+    reg('nautilus.setOpencodePassword', async () => {
+      const pw = await vscode.window.showInputBox({
+        prompt: 'Password of the opencode server set in "nautilus.opencode.url" (username "opencode"). Leave empty to clear.',
+        password: true,
+      });
+      if (pw === undefined) {
+        return;
+      }
+      await (pw ? this.ctx.secrets.store(SECRET_PASSWORD, pw) : this.ctx.secrets.delete(SECRET_PASSWORD));
+      await this.restartBridge();
+    });
   }
 
   private async pickAndOpen(): Promise<void> {
@@ -607,9 +658,99 @@ class Controller implements vscode.Disposable, McpHost {
     void vscode.window.showErrorMessage(`Nautilus: ${msg}`);
   }
 
+  // ------------------------------------------------------------- opencode
+
+  private async restartBridge(): Promise<void> {
+    await this.bridge?.stop();
+    this.bridge = undefined;
+    const cfg = vscode.workspace.getConfiguration('nautilus.opencode');
+    const root = workspaceRoot();
+    if (!cfg.get('enabled', true) || !root || root.scheme !== 'file') {
+      this.render();
+      return;
+    }
+    const url = cfg.get<string>('url') || undefined;
+    const bridge = new OpencodeBridge(this, {
+      directory: root.fsPath,
+      url,
+      password: url ? await this.ctx.secrets.get(SECRET_PASSWORD) : undefined,
+      policy: () => readPolicy(),
+      log: (m) => this.log(m),
+    });
+    this.bridge = bridge;
+    bridge.onChange(() => {
+      const link = bridge.link;
+      const file = this.session.filePath;
+      if (link && file && this.storedLink(file) !== link.id) {
+        void this.ctx.workspaceState.update(linkKey(file), link.id);
+      }
+      this.render();
+    });
+    bridge.start();
+    // Restore the link of a walkthrough that is already open.
+    const file = this.session.filePath;
+    const stored = file ? this.storedLink(file) : undefined;
+    if (stored) {
+      void bridge.setLink(stored);
+    }
+  }
+
+  private storedLink(file: string): string | undefined {
+    return this.ctx.workspaceState.get<string>(linkKey(file));
+  }
+
+  private async pickSession(): Promise<void> {
+    const bridge = this.bridge;
+    if (!bridge) {
+      void vscode.window.showWarningMessage('The opencode integration is disabled ("nautilus.opencode.enabled").');
+      return;
+    }
+    if (bridge.state !== 'connected') {
+      const retry = await vscode.window.showWarningMessage(
+        `Nautilus can't reach opencode${bridge.error ? ` (${bridge.error})` : ''}. Start opencode v2 in this folder, or set "nautilus.opencode.url".`,
+        'Retry',
+      );
+      if (retry) {
+        bridge.retry();
+      }
+      return;
+    }
+    type Item = vscode.QuickPickItem & { action: 'link' | 'new' | 'unlink'; id?: string };
+    const sessions = await bridge.listSessions();
+    const items: Item[] = [
+      { label: '$(add) Start a new tutor session', description: 'creates an opencode session and asks it to tutor you', action: 'new' },
+      ...(bridge.link ? [{ label: '$(debug-disconnect) Unlink', action: 'unlink' as const }] : []),
+      { label: 'Sessions in this folder', kind: vscode.QuickPickItemKind.Separator, action: 'link' },
+      ...sessions.map((x) => ({
+        label: `${x.id === bridge.link?.id ? '$(link) ' : ''}${x.title || x.id}`,
+        description: [x.busy ? 'working' : '', x.updated ? new Date(x.updated).toLocaleString() : ''].filter(Boolean).join(' · '),
+        detail: x.id,
+        action: 'link' as const,
+        id: x.id,
+      })),
+    ];
+    const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Link this walkthrough to an opencode session' });
+    if (!pick) {
+      return;
+    }
+    if (pick.action === 'new') {
+      const created = await bridge.createTutorSession();
+      void vscode.window.showInformationMessage(`Started "${created.title}" in opencode. Open it there to follow along.`);
+    } else if (pick.action === 'unlink') {
+      await bridge.setLink(undefined);
+      const file = this.session.filePath;
+      if (file) {
+        await this.ctx.workspaceState.update(linkKey(file), undefined);
+      }
+    } else if (pick.id) {
+      await bridge.setLink(pick.id, { announce: true });
+    }
+  }
+
   dispose(): void {
     this.tts.stop();
     void this.mcp?.close();
+    void this.bridge?.stop();
     this.disposables.forEach((d) => d.dispose());
   }
 }
@@ -622,6 +763,17 @@ function describeLoc(loc: { path: string; symbol?: string; match?: string; lines
     return `${loc.path}:${loc.lines[0]}-${loc.lines[1]}`;
   }
   return loc.path;
+}
+
+const SECRET_PASSWORD = 'nautilus.opencode.password';
+
+function linkKey(file: string): string {
+  return `nautilus.link:${file}`;
+}
+
+function readPolicy(): NotifyPolicy {
+  const user = vscode.workspace.getConfiguration('nautilus.opencode').get<Partial<NotifyPolicy>>('notify') ?? {};
+  return { ...DEFAULT_POLICY, ...user };
 }
 
 let controller: Controller | undefined;

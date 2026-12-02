@@ -49,6 +49,7 @@ export class EventQueue {
   private waiters = new Set<Waiter>();
   private seq = 0;
   private listenerChange?: (listening: boolean) => void;
+  private sink?: (event: StampedEvent) => boolean;
 
   onListeningChange(fn: (listening: boolean) => void): void {
     this.listenerChange = fn;
@@ -62,8 +63,30 @@ export class EventQueue {
     return this.queue.length;
   }
 
+  /**
+   * A sink takes ownership of events it returns true for (e.g. the opencode
+   * bridge pushing them into the agent's session) so they are not also queued
+   * for wait_for_event. If delivery later fails, it calls `requeue`.
+   */
+  setSink(sink: ((event: StampedEvent) => boolean) | undefined): void {
+    this.sink = sink;
+  }
+
   push(event: SessionEvent): void {
-    this.queue.push({ ...event, seq: ++this.seq, at: new Date().toISOString() } as StampedEvent);
+    const stamped = { ...event, seq: ++this.seq, at: new Date().toISOString() } as StampedEvent;
+    if (this.sink?.(stamped)) {
+      return;
+    }
+    this.enqueue(stamped);
+  }
+
+  /** Put back an event a sink failed to deliver. */
+  requeue(event: StampedEvent): void {
+    this.enqueue(event);
+  }
+
+  private enqueue(stamped: StampedEvent): void {
+    this.queue.push(stamped);
     if (this.queue.length > MAX_QUEUE) {
       this.queue.splice(0, this.queue.length - MAX_QUEUE);
     }
