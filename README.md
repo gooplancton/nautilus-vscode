@@ -10,7 +10,7 @@ It's built for onboarding onto large, fast-moving (often AI-generated) codebases
 |---|---|
 | `spotlight` | Opens the file, keeps the focused code bright and **dims everything else**. Optional inline note. |
 | `highlight` | Marks several ranges (across files) with notes, without dimming. Good for "these 4 handlers share a pattern". |
-| `narrate` | Markdown shown in the panel and **read aloud** (TTS). Optional plain-text `speech` override. |
+| `narrate` | **Read aloud** with synchronized subtitles. Written as `lines: [{ say, show }]`: `say` is what the voice pronounces ("the Order Service A-P-I"), `show` is the subtitle ("the `OrderServiceAPI`"). A simple `text` form also works. |
 | `markdown` | Silent rich text. Links like `[router](src/router.ts#L10-L20)` open code. |
 | `quiz` | `single` / `multiple` choice (graded instantly, with per-option explanations) or `free` text (graded by your agent). |
 | `exercise` | You edit real code and submit; the extension diffs your changes against a snapshot and the agent reviews them. Progressive hints, hidden rubric, revealable solution. |
@@ -60,10 +60,11 @@ How it runs:
 - Nautilus starts `mlx_audio.server` on a free `127.0.0.1` port the first time narration is needed (CORS limited to itself), keeps Kokoro loaded, and stops it with VS Code.
 - Narration is split into sentences. The first one plays while the rest is generated, so it starts almost immediately.
 - Audio is cached on disk. With `nautilus.tts.prefetch: "all"` (the default), opening a walkthrough renders all of its narration in the background, at a lower priority than whatever is playing. Stepping forward is then instant, and so are side trips offered on a step.
-- Identifiers in backticks are read the way a person would: `` `OrderService.submit()` `` → "Order Service dot submit", `` `src/api/checkout.ts` `` → "checkout dot ts". A `speech` field on a narrate block still overrides everything.
+- **What's said and what's shown are written separately.** The agent writes each narration sentence twice: `say` for the voice (acronyms spelled with hyphens, "A-P-I"; identifiers as words, "the Order Service A-P-I"; no symbols) and `show` for the subtitle (`` The `OrderServiceAPI` … ``). The SKILL.md teaches these rules. Hyphenated capitals are used because Kokoro's text front-end (misaki) reads them as letter names, while "API" may be read as a word and "A P I" risks a lone "A" being read as "a". **Nautilus: Try Pronunciation…** lets you hear any text in the current voice.
+- For the simple `text` form, identifiers in backticks are converted automatically (`` `OrderServiceAPI` `` → "Order Service A-P-I", `` `src/api/checkout.ts` `` → "checkout dot ts"), with JSON, REST, CRUD, YAML and similar kept as words.
 - If Kokoro fails, that narration falls back to the OS voice with a one-time warning, so narration is never silent.
 
-**Subtitles.** While narration plays, the sentence being spoken is highlighted in the walkthrough panel and shown, large, in a **subtitle bar** in VS Code's bottom panel, right under the code it's about. It opens once per walkthrough; **Nautilus: Show Subtitles** brings it back. Captions show the written form (`OrderService.submit()`), not the spoken one. Timing is per sentence. With Kokoro, each audio chunk's real length is read from its WAV header and its sentences are spread across it. The OS voices speak one sentence at a time, so their boundaries are exact. Settings: `nautilus.subtitles.enabled`, `nautilus.subtitles.autoReveal`, `nautilus.subtitles.fontSize`. Narration written as prose (no lists or code blocks) gets the in-panel highlight; other narration still gets the subtitle bar.
+**Subtitles.** While narration plays, the sentence being spoken is highlighted in the walkthrough panel and shown, large, in a **subtitle bar** in VS Code's bottom panel, right under the code it's about. It opens once per walkthrough; **Nautilus: Show Subtitles** brings it back. Subtitles show each line's `show` text, so `OrderServiceAPI` reads as written while the voice says "Order Service A-P-I". Timing is per line. With Kokoro, each audio chunk's real length is read from its WAV header and its lines are spread across it. The OS voices speak one line at a time, so their boundaries are exact. Settings: `nautilus.subtitles.enabled`, `nautilus.subtitles.autoReveal`, `nautilus.subtitles.fontSize`. Narration written as prose (no lists or code blocks) gets the in-panel highlight; other narration still gets the subtitle bar.
 
 Settings: `nautilus.tts.kokoro.voice`, `nautilus.tts.kokoro.model` (bf16, or 8/6/4-bit quantized), `nautilus.tts.kokoro.langCode`, `nautilus.tts.rate` (speed), `nautilus.tts.prefetch` (`all` / `next` / `off`). To use a speech server you already run (your own `mlx_audio.server`, or [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) on another machine), set `nautilus.tts.kokoro.serverUrl`. Any OpenAI-compatible `/v1/audio/speech` endpoint works.
 
@@ -128,7 +129,7 @@ Over plain MCP the server can't push, so learner actions are queued for `wait_fo
 
 ## Commands & keys
 
-**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Show Subtitles**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Set opencode Server Password**, **Copy MCP Config**, **Install Authoring Skill**, **Restart MCP Server**, **Show Log**.
+**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Show Subtitles**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Set opencode Server Password**, **Copy MCP Config**, **Install Authoring Skill**, **Restart MCP Server**, **Show Log**.
 
 ## Architecture
 

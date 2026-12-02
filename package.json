@@ -150,6 +150,11 @@
         "command": "nautilus.showSubtitles",
         "title": "Show Subtitles",
         "category": "Nautilus"
+      },
+      {
+        "command": "nautilus.tryPronunciation",
+        "title": "Try Pronunciation\u2026",
+        "category": "Nautilus"
       }
     ],
     "menus": {

@@ -18,7 +18,7 @@ import { ExerciseTracker } from './vscode/exercise';
 import { PanelMessage, WalkthroughPanel } from './vscode/panel';
 import { Spotlight } from './vscode/spotlight';
 import { EngineStatus } from './tts/kokoro';
-import { NarrationPlan, narrationSegments } from './core/speech';
+import { NarrationPlan, narrationPlan } from './core/speech';
 import { runKokoroSetup } from './vscode/kokoroSetup';
 import { SubtitlesView } from './vscode/subtitles';
 import { TtsEngine, TtsEnv, createTts, kokoroAvailability, readTtsConfig } from './vscode/tts';
@@ -279,7 +279,7 @@ class Controller implements vscode.Disposable, McpHost {
   private planOf(b: Block & { type: 'narrate' }): NarrationPlan {
     let p = this.plans.get(b);
     if (!p) {
-      p = narrationSegments(b.text, b.speech);
+      p = narrationPlan(b);
       this.plans.set(b, p);
     }
     return p;
@@ -511,7 +511,7 @@ class Controller implements vscode.Disposable, McpHost {
               const plan = this.planOf(b);
               return plan.inline
                 ? { type: 'narrate', index, segments: plan.segments.map((x) => ({ html: ri(x.caption), paragraph: x.paragraph })) }
-                : { type: 'narrate', index, html: r(b.text) };
+                : { type: 'narrate', index, html: r(b.text ?? '') };
             }
             case 'markdown':
               return { type: b.type, index, html: r(b.text) };
@@ -806,6 +806,20 @@ class Controller implements vscode.Disposable, McpHost {
       );
     });
     reg('nautilus.pickVoice', () => this.pickVoice());
+    reg('nautilus.tryPronunciation', async () => {
+      const text = await vscode.window.showInputBox({
+        title: `Try pronunciation (${this.tts.name})`,
+        prompt: 'Type what the voice should say, e.g. "The Order Service A-P-I" vs "The Order Service A.P.I." Press Enter to hear it.',
+        value: this.ctx.globalState.get<string>('nautilus.lastPronunciation') ?? 'The Order Service A-P-I talks to the H-T-T-P layer.',
+        ignoreFocusOut: true,
+      });
+      if (text?.trim()) {
+        await this.ctx.globalState.update('nautilus.lastPronunciation', text);
+        this.tts.stop();
+        await this.tts.speak(text);
+        void vscode.commands.executeCommand('nautilus.tryPronunciation');
+      }
+    });
     reg('nautilus.showSubtitles', () => vscode.commands.executeCommand(`${SubtitlesView.viewId}.focus`));
     reg('nautilus.setOpencodePassword', async () => {
       const pw = await vscode.window.showInputBox({

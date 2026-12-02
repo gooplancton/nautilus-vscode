@@ -4,6 +4,22 @@
  * Pure: shared by every TTS engine and unit-tested.
  */
 
+/**
+ * Acronyms people pronounce as words. Every other all-caps run of 2+ letters
+ * is spelled out with hyphens ("API" → "A-P-I"): with Kokoro's G2P (misaki),
+ * hyphenated capitals are split into single letters and read as letter names,
+ * while unknown all-caps words may be read as a word and spaced letters risk
+ * a lone "A" being read as the article.
+ */
+export const SAY_AS_WORD = new Set([
+  'AJAX', 'ASCII', 'CAPTCHA', 'CORS', 'CRUD', 'GIF', 'JPEG', 'JSON', 'NASA', 'REST', 'SCSS', 'SOAP', 'TOML', 'WASM', 'YAML',
+]);
+
+/** "API" → "A-P-I", leaving pronounceable acronyms alone. */
+export function spellAcronyms(text: string): string {
+  return text.replace(/\b[A-Z]{2,6}\b/g, (w) => (SAY_AS_WORD.has(w) ? w : w.split('').join('-')));
+}
+
 /** Say a code identifier or path the way a person would. */
 export function speakIdentifier(code: string): string {
   let s = code.trim();
@@ -21,9 +37,10 @@ export function speakIdentifier(code: string): string {
     // camelCase / PascalCase / acronyms: useCart → use Cart, HTTPServer → HTTP Server
     .replace(/([a-z\d])([A-Z])/g, '$1 $2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/([a-z])(\d)/gi, '$1 $2')
     .replace(/\s+/g, ' ')
     .trim();
-  return s;
+  return spellAcronyms(s);
 }
 
 /** Turn narration Markdown into something pleasant to listen to. */
@@ -134,6 +151,40 @@ export function narrationSegments(text: string, speech?: string): NarrationPlan 
     splitSentences(p).map((caption, i) => ({ caption, speech: toSpeech(caption), paragraph: i === 0 })),
   );
   return { inline, segments: segments.filter((s) => s.speech.trim()) };
+}
+
+/** A narrate block, in either form. */
+export interface NarrateLike {
+  text?: string;
+  speech?: string;
+  lines?: { say: string; show?: string; paragraph?: boolean }[];
+}
+
+/**
+ * Segments for a narrate block. With `lines`, each line is one segment: the
+ * author wrote `say` for the voice and `show` for the eyes, so they are used
+ * as given (only Markdown symbols are stripped from `say`).
+ */
+export function narrationPlan(b: NarrateLike): NarrationPlan {
+  if (b.lines?.length) {
+    return {
+      inline: true,
+      segments: b.lines
+        .filter((l) => l.say.trim())
+        .map((l, i) => ({ caption: (l.show ?? l.say).trim(), speech: plainSpeech(l.say), paragraph: i === 0 || !!l.paragraph })),
+    };
+  }
+  return narrationSegments(b.text ?? '', b.speech);
+}
+
+/** Authored speech: drop Markdown syntax but don't rewrite words. */
+function plainSpeech(say: string): string {
+  return say
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/(\*\*|__|\*|~~)(.+?)\1/g, '$2')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function paragraphs(text: string): string[] {

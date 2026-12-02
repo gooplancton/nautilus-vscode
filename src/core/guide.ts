@@ -6,6 +6,10 @@ Block types: narrate (spoken + shown), markdown (shown), spotlight (dims everyth
 highlight (marks several ranges with notes), quiz (single | multiple | free), exercise (learner edits code,
 you review the diff), command (button that runs a shell command in a terminal).
 
+Narration: write narrate blocks as lines: [{ say, show? }], one sentence each. \`say\` is pronounced by a neural voice:
+plain words, acronyms spelled with hyphens ("A-P-I", "H-T-T-P"; JSON/REST/CRUD stay words), identifiers as words
+("the Order Service A-P-I"), no Markdown or symbols. \`show\` is the subtitle, with real identifiers ("The \`OrderServiceAPI\`…").
+
 Code locations: { path, symbol?, match?, endMatch?, lines? }. Prefer \`symbol\` (e.g. "OrderService.submit"),
 then \`match\` (a distinctive literal snippet), then \`lines\`. Always verify anchors exist by reading the file.
 

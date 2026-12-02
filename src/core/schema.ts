@@ -48,16 +48,45 @@ export type Location = z.infer<typeof LocationSchema>;
 
 const markdown = (what: string) => z.string().describe(`${what} (Markdown).`);
 
+export const NarrationLineSchema = z
+  .object({
+    say: z
+      .string()
+      .min(1)
+      .describe(
+        'Exactly what the voice pronounces: plain words, no Markdown or symbols. Spell acronyms with hyphens ("A-P-I", "H-T-T-P"), split identifiers into words ("the Order Service A-P-I"), write file names and versions as spoken ("the checkout T-S file", "version two").',
+      ),
+    show: z
+      .string()
+      .optional()
+      .describe('The subtitle / panel text for this line (inline Markdown), with real identifiers: "The `OrderServiceAPI` validates the cart." Defaults to `say`.'),
+    paragraph: z.boolean().optional().describe('Start a new paragraph in the panel before this line.'),
+  })
+  .describe('One sentence of narration: what is said, and what is shown as its subtitle.');
+
+export type NarrationLine = z.infer<typeof NarrationLineSchema>;
+
 export const NarrateBlockSchema = z
   .object({
     type: z.literal('narrate'),
-    text: markdown('Narration shown in the panel and read aloud'),
+    lines: z
+      .array(NarrationLineSchema)
+      .min(1)
+      .optional()
+      .describe(
+        'Preferred: narration as aligned lines, one sentence each. `say` is spoken, `show` is the subtitle, so each can be written for its medium and the subtitles stay in sync.',
+      ),
+    text: z
+      .string()
+      .optional()
+      .describe('Simple form (Markdown): shown and spoken. Identifiers in backticks are converted for speech automatically. Use `lines` for control.'),
     speech: z
       .string()
       .optional()
-      .describe('Plain-text override for what is spoken, when `text` contains code or symbols that read badly.'),
+      .describe('With `text` only: plain-text override for what is spoken (subtitles then show this too). Prefer `lines`.'),
   })
-  .describe('Narration: displayed and read aloud via text-to-speech.');
+  .refine((b) => !!b.lines?.length || !!b.text?.trim(), { message: 'A narrate block needs `lines` or `text`.' })
+  .describe('Narration: read aloud (text-to-speech) with synchronized subtitles, and shown in the panel.');
 
 export const MarkdownBlockSchema = z
   .object({

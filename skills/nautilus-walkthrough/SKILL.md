@@ -31,7 +31,11 @@ The learner is a capable engineer who is new to this codebase, which is large an
       "title": "Where checkout starts",
       "blocks": [
         { "type": "spotlight", "at": { "path": "src/api/checkout.ts", "symbol": "checkoutHandler" }, "note": "HTTP entry point" },
-        { "type": "narrate", "text": "Everything starts in `checkoutHandler`. Notice it does almost nothing itself: it validates the cart and hands off to `OrderService`. That's the pattern across this API layer, so handlers stay thin." }
+        { "type": "narrate", "lines": [
+          { "say": "Everything starts in the checkout handler.", "show": "Everything starts in `checkoutHandler`." },
+          { "say": "Notice it does almost nothing itself: it validates the cart and hands off to the order service.", "show": "Notice it does almost nothing itself: it validates the cart and hands off to `OrderService`." },
+          { "say": "That's the pattern across this A-P-I layer, so handlers stay thin.", "show": "That's the pattern across this API layer, so handlers stay thin." }
+        ] }
       ]
     }
   ]
@@ -55,7 +59,7 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
 |---|---|---|
 | `spotlight` | `at` (location or array), `note?`, `dim?` (0.05–1, default 0.3) | Opens the file and dims everything except the focus. The main way to show code. |
 | `highlight` | `targets: [{at, note?}]`, `reveal?` | Marks several places at once (call sites, the files of a layer) without dimming. Each gets a clickable chip. |
-| `narrate` | `text` (Markdown), `speech?` | Shown, and read aloud with TTS. Main explanation channel. |
+| `narrate` | `lines: [{ say, show?, paragraph? }]` (or simple `text`) | Read aloud with synchronized subtitles. The main explanation channel; see "Writing narration" below. |
 | `markdown` | `text` | Shown, not spoken: tables, lists, snippets, links. Links like `[router](src/router.ts#L10-L20)` open the code. |
 | `quiz` | `question`, `kind` (`single`/`multiple`/`free`), `options[{text, correct?, explain?}]`, `answer?` | Single/multiple choice is graded instantly. `free` text is graded by you over MCP against `answer`. |
 | `exercise` | `prompt`, `files?`, `hints?[]`, `solution?`, `rubric?`, `grading` (`agent`/`self`) | The learner edits real code and submits. You get the diff and review it. |
@@ -63,14 +67,40 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
 
 ### Writing good content
 
-- **Narration is spoken**, by a natural neural voice (Kokoro), so write it like a senior colleague talking at your desk: 2–5 conversational sentences per block. Explain *why*, not just *what*. Short sentences help: playback starts after the first one.
-  - Identifiers in backticks are read naturally (`` `OrderService.submit()` `` → "Order Service dot submit"). Still, keep code out of the spoken text where you can: say "the submit method on the order service" rather than reading a signature aloud.
-  - Narration is subtitled sentence by sentence: keep it as prose (no lists or code blocks inside a narrate block; put those in a `markdown` block) and keep sentences short, so the captions are readable.
-  - Add a plain `speech` version when `text` has code blocks, tables, symbols or abbreviations that should be expanded (e.g. "`CRUD` via `PUT /orders/:id`" → speech "updates go through a PUT on the order's URL").
+- **Narration is the main channel.** Write it like a senior colleague talking at your desk: 2–5 conversational sentences per block. Explain *why*, not just *what*. See "Writing narration" below.
 - **Connect to action.** Say what this means for someone implementing a feature: "If you add a new payment method, this switch is the only place you need to touch."
 - **Quizzes test understanding**, not trivia: "where would you add…", "what happens if…", "why does X go through Y". Give plausible distractors, and give every option an `explain` that teaches something.
 - **Exercises are small and real.** Have the learner change behaviour in a way that confirms their mental model: add a field end to end, add a validation, write a test for an edge case. List the `files` they'll edit, so the diff is scoped to them. Give 2–3 progressive `hints` (direction → location → near-solution). Include a `rubric` (hidden criteria for your review) and a `solution`. Suggest that they work on a scratch branch.
 - Use `highlight` to show breadth ("these 4 handlers all follow the same pattern") and `spotlight` to show depth.
+
+### Writing narration (voice + subtitles)
+
+Narration is spoken by a neural voice (Kokoro) and subtitled sentence by sentence. The ear and the eye need different text, so write each narrate block as **`lines`**, one sentence per line:
+
+- `say`: exactly what the voice pronounces. Plain words only, written so a voice that has never seen code says them right.
+- `show`: the subtitle (and the text in the panel), with real identifiers in backticks. Omit it when it would equal `say`.
+- `paragraph: true` starts a new paragraph in the panel.
+
+```json
+{ "type": "narrate", "lines": [
+  { "say": "The Order Service A-P-I validates the cart before anything is charged.",
+    "show": "The `OrderServiceAPI` validates the cart before anything is charged." },
+  { "say": "If validation fails, it returns a four hundred, and nothing reaches Stripe.",
+    "show": "If validation fails, it returns a `400`, and nothing reaches Stripe." }
+] }
+```
+
+Rules for `say`:
+- **Acronyms you spell out: capital letters joined by hyphens**: `A-P-I`, `H-T-T-P`, `U-R-L`, `S-Q-L`, `C-L-I`, `U-U-I-D`. Not "A P I" (a lone "A" can be read as the word "a"), and not "API" (may be read as a word). Acronyms people say as words stay as words: JSON, REST, CRUD, YAML, CORS, GIF.
+- **Identifiers become words**: `OrderServiceAPI` → "the Order Service A-P-I", `useCart` → "the use cart hook", `get_state` → "get state", `OrderService.submit()` → "the submit method on the order service" (better than "Order Service dot submit").
+- **Files and paths**: say the file name only, as spoken: `src/api/checkout.ts` → "the checkout T-S file" or "checkout dot T-S"; `package.json` → "package dot JSON".
+- **Numbers, versions, symbols** in words: `v2` → "version two", `400` → "four hundred" (or "a four-hundred error"), `>=` → "at least", `=>` → "arrow function", `&&` → "and".
+- No Markdown, backticks, URLs, or code in `say`. A code snippet belongs in a `markdown` block, or in `show`, while `say` describes it.
+- Keep sentences short: the first one starts playing while the rest is generated, and each line is one subtitle.
+
+Keep `show` faithful to `say`: same meaning and order, written form. The learner reads one while hearing the other.
+
+The simple form `{ "type": "narrate", "text": "…" }` still works. Identifiers in backticks are converted automatically (with acronyms spelled out), and the subtitles show `text`. But you lose control over pronunciation, so prefer `lines`.
 
 ## Tutoring (the feedback loop)
 

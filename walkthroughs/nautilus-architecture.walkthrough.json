@@ -8,8 +8,19 @@
       "blocks": [
         {
           "type": "narrate",
-          "text": "Nautilus has three layers. A **schema** that defines what a walkthrough is, a pure **session** state machine, and a **VS Code layer** that turns state changes into editor effects. The MCP server talks to the session directly. That's why the core never imports `vscode`.",
-          "speech": "Nautilus has three layers. A schema that defines what a walkthrough is, a pure session state machine, and a VS Code layer that turns state changes into editor effects. The MCP server talks to the session directly, which is why the core never imports VS Code."
+          "lines": [
+            {
+              "say": "Nautilus has three layers."
+            },
+            {
+              "say": "A schema that defines what a walkthrough is, a pure session state machine, and a VS Code layer that turns state changes into editor effects.",
+              "show": "A **schema** that defines what a walkthrough is, a pure **session** state machine, and a **VS Code layer** that turns state changes into editor effects."
+            },
+            {
+              "say": "The M-C-P server talks to the session directly, which is why the core never imports VS Code.",
+              "show": "The MCP server talks to the session directly, which is why the core never imports `vscode`."
+            }
+          ]
         },
         {
           "type": "markdown",
@@ -32,8 +43,19 @@
         },
         {
           "type": "narrate",
-          "text": "Every building block is a zod schema, and they're combined into one discriminated union on `type`. The same schemas generate the JSON Schema used for editor validation and the input schemas of the MCP tools. Add a block type here and the agent learns about it automatically.",
-          "speech": "Every building block is a zod schema, and they're combined into one discriminated union on the type field. The same schemas generate the JSON schema used for editor validation and the input schemas of the MCP tools. Add a block type here and the agent learns about it automatically."
+          "lines": [
+            {
+              "say": "Every building block is a zod schema, and they're combined into one discriminated union on the type field.",
+              "show": "Every building block is a zod schema, and they're combined into one discriminated union on `type`."
+            },
+            {
+              "say": "The same schemas generate the JSON schema used for editor validation, and the input schemas of the M-C-P tools.",
+              "show": "The same schemas generate the JSON Schema used for editor validation, and the input schemas of the MCP tools."
+            },
+            {
+              "say": "Add a block type here, and the agent learns about it automatically."
+            }
+          ]
         }
       ]
     },
@@ -51,7 +73,19 @@
         },
         {
           "type": "narrate",
-          "text": "AI-generated codebases move fast, so line numbers rot. A location is resolved by **symbol** first (through the language server), then by a literal **match**, then by **lines**. When a preferred anchor fails, the panel shows a drift warning instead of silently pointing at the wrong code."
+          "lines": [
+            {
+              "say": "A-I generated codebases move fast, so line numbers rot.",
+              "show": "AI-generated codebases move fast, so line numbers rot."
+            },
+            {
+              "say": "A location is resolved by symbol first, through the language server, then by a literal match, then by lines.",
+              "show": "A location is resolved by **symbol** first (through the language server), then by a literal **match**, then by **lines**."
+            },
+            {
+              "say": "When a preferred anchor fails, the panel shows a drift warning, instead of silently pointing at the wrong code."
+            }
+          ]
         }
       ]
     },
@@ -74,8 +108,22 @@
         },
         {
           "type": "narrate",
-          "text": "Symbols come from VS Code's document symbol provider, which is whatever language server you have installed. Names are normalised (so `submit()` matches `submit`), and a dotted path like `OrderService.submit` is walked down the outline tree. Language servers can be slow to start, so it retries for a few seconds before falling back.",
-          "speech": "Symbols come from VS Code's document symbol provider, which is whatever language server you have installed. Names are normalised, so submit with parentheses matches submit, and a dotted path like order service dot submit is walked down the outline tree. Language servers can be slow to start, so it retries for a few seconds before falling back."
+          "lines": [
+            {
+              "say": "Symbols come from VS Code's document symbol provider, which is whatever language server you have installed."
+            },
+            {
+              "say": "Names are normalised, so submit with parentheses matches plain submit.",
+              "show": "Names are normalised, so `submit()` matches `submit`."
+            },
+            {
+              "say": "A dotted path like Order Service dot submit is walked down the outline tree.",
+              "show": "A dotted path like `OrderService.submit` is walked down the outline tree."
+            },
+            {
+              "say": "Language servers can be slow to start, so it retries for a few seconds before falling back."
+            }
+          ]
         }
       ]
     },
@@ -129,8 +177,23 @@
         },
         {
           "type": "narrate",
-          "text": "The session emits two kinds of change. **activate** means the current step changed, so the controller stops speech, clears decorations, resolves anchors, applies the spotlight and starts narration. **render** just re-sends the view model to the panel. An activation counter discards stale work when the learner clicks fast.",
-          "speech": "The session emits two kinds of change. Activate means the current step changed, so the controller stops speech, clears decorations, resolves anchors, applies the spotlight and starts narration. Render just re-sends the view model to the panel. An activation counter throws away stale work when the learner clicks quickly."
+          "lines": [
+            {
+              "say": "The session emits two kinds of change."
+            },
+            {
+              "say": "Activate means the current step changed, so the controller stops speech, clears decorations, resolves anchors, applies the spotlight and starts narration.",
+              "show": "**activate** means the current step changed, so the controller stops speech, clears decorations, resolves anchors, applies the spotlight and starts narration."
+            },
+            {
+              "say": "Render just re-sends the view model to the panel.",
+              "show": "**render** just re-sends the view model to the panel."
+            },
+            {
+              "say": "An activation counter throws away stale work when the learner clicks quickly.",
+              "paragraph": true
+            }
+          ]
         }
       ]
     },
@@ -149,8 +212,20 @@
         },
         {
           "type": "narrate",
-          "text": "MCP is client-initiated: the server can't push to the agent. So learner actions (answers, submissions, questions) go into an event queue, and the agent long-polls `wait_for_event`. While a poll is pending, the panel shows **Agent listening**, so the learner knows a review will come back.",
-          "speech": "MCP is client initiated, so the server can't push to the agent. Instead, learner actions like answers, submissions and questions go into an event queue, and the agent long-polls the wait for event tool. While a poll is pending, the panel shows agent listening, so the learner knows a review will come back."
+          "lines": [
+            {
+              "say": "Over plain M-C-P, the server can't push to the agent.",
+              "show": "Over plain MCP, the server can't push to the agent."
+            },
+            {
+              "say": "So learner actions, like answers, submissions and questions, go into an event queue, and the agent long-polls the wait-for-event tool.",
+              "show": "So learner actions (answers, submissions, questions) go into an event queue, and the agent long-polls `wait_for_event`."
+            },
+            {
+              "say": "With opencode, the same events are pushed straight into the agent's session instead.",
+              "paragraph": true
+            }
+          ]
         },
         {
           "type": "quiz",

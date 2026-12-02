@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { narrationSegments, speakIdentifier, splitForSpeech, toSpeech } from '../core/speech';
+import { narrationPlan, narrationSegments, speakIdentifier, spellAcronyms, splitForSpeech, toSpeech } from '../core/speech';
+import { parseWalkthrough, WalkthroughValidationError } from '../core/schema';
 
 test('identifiers are spoken like a person would', () => {
   assert.equal(speakIdentifier('OrderService.submit()'), 'Order Service dot submit');
   assert.equal(speakIdentifier('useCart'), 'use Cart');
   assert.equal(speakIdentifier('get_state'), 'get state');
-  assert.equal(speakIdentifier('HTTPServer'), 'HTTP Server');
+  assert.equal(speakIdentifier('HTTPServer'), 'H-T-T-P Server');
+  assert.equal(speakIdentifier('OrderServiceAPI'), 'Order Service A-P-I');
+  assert.equal(speakIdentifier('parseJSON'), 'parse JSON');
+  assert.equal(speakIdentifier('oauth2Client'), 'oauth 2 Client');
   assert.equal(speakIdentifier('src/api/checkout.ts'), 'checkout dot ts');
   assert.equal(speakIdentifier('cart-total'), 'cart total');
 });
@@ -51,4 +55,33 @@ test('narration segments: a speech override is what gets captioned', () => {
     ['The use cart hook returns the items.', 'The use cart hook returns the items.'],
     ['And the total.', 'And the total.'],
   ]);
+});
+
+test('acronyms are spelled with hyphens unless people say them as words', () => {
+  assert.equal(spellAcronyms('The API returns JSON over HTTP via REST and gRPC'), 'The A-P-I returns JSON over H-T-T-P via REST and gRPC');
+  assert.equal(spellAcronyms('I said A word'), 'I said A word', 'single letters are left alone');
+});
+
+test('narration lines: say is spoken as written, show is the subtitle', () => {
+  const plan = narrationPlan({
+    lines: [
+      { say: 'The Order Service A-P-I validates the cart first.', show: 'The `OrderServiceAPI` validates the cart first.' },
+      { say: 'Then it hands off to payments.' },
+      { say: 'Next, the **retry** logic.', paragraph: true },
+    ],
+  });
+  assert.equal(plan.inline, true);
+  assert.deepEqual(plan.segments, [
+    { caption: 'The `OrderServiceAPI` validates the cart first.', speech: 'The Order Service A-P-I validates the cart first.', paragraph: true },
+    { caption: 'Then it hands off to payments.', speech: 'Then it hands off to payments.', paragraph: false },
+    { caption: 'Next, the **retry** logic.', speech: 'Next, the retry logic.', paragraph: true },
+  ]);
+});
+
+test('a narrate block needs lines or text', () => {
+  const wt = (block: unknown) => ({ title: 't', steps: [{ title: 's', blocks: [block] }] });
+  assert.throws(() => parseWalkthrough(wt({ type: 'narrate' })), WalkthroughValidationError);
+  assert.throws(() => parseWalkthrough(wt({ type: 'narrate', lines: [] })), WalkthroughValidationError);
+  assert.ok(parseWalkthrough(wt({ type: 'narrate', lines: [{ say: 'Hi.' }] })));
+  assert.ok(parseWalkthrough(wt({ type: 'narrate', text: 'Hi.' })));
 });

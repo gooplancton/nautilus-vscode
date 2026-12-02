@@ -42,21 +42,48 @@
                       "type": "string",
                       "const": "narrate"
                     },
+                    "lines": {
+                      "description": "Preferred: narration as aligned lines, one sentence each. `say` is spoken, `show` is the subtitle, so each can be written for its medium and the subtitles stay in sync.",
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "say": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Exactly what the voice pronounces: plain words, no Markdown or symbols. Spell acronyms with hyphens (\"A-P-I\", \"H-T-T-P\"), split identifiers into words (\"the Order Service A-P-I\"), write file names and versions as spoken (\"the checkout T-S file\", \"version two\")."
+                          },
+                          "show": {
+                            "description": "The subtitle / panel text for this line (inline Markdown), with real identifiers: \"The `OrderServiceAPI` validates the cart.\" Defaults to `say`.",
+                            "type": "string"
+                          },
+                          "paragraph": {
+                            "description": "Start a new paragraph in the panel before this line.",
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "say"
+                        ],
+                        "additionalProperties": false,
+                        "description": "One sentence of narration: what is said, and what is shown as its subtitle."
+                      }
+                    },
                     "text": {
-                      "type": "string",
-                      "description": "Narration shown in the panel and read aloud (Markdown)."
+                      "description": "Simple form (Markdown): shown and spoken. Identifiers in backticks are converted for speech automatically. Use `lines` for control.",
+                      "type": "string"
                     },
                     "speech": {
-                      "description": "Plain-text override for what is spoken, when `text` contains code or symbols that read badly.",
+                      "description": "With `text` only: plain-text override for what is spoken (subtitles then show this too). Prefer `lines`.",
                       "type": "string"
                     }
                   },
                   "required": [
-                    "type",
-                    "text"
+                    "type"
                   ],
                   "additionalProperties": false,
-                  "description": "Narration: displayed and read aloud via text-to-speech."
+                  "description": "Narration: read aloud (text-to-speech) with synchronized subtitles, and shown in the panel."
                 },
                 {
                   "type": "object",
