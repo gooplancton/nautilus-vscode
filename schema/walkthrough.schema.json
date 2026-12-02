@@ -1,0 +1,442 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "description": "Schema version (1).",
+      "type": "number",
+      "const": 1
+    },
+    "title": {
+      "type": "string"
+    },
+    "description": {
+      "description": "What the learner will understand by the end (Markdown).",
+      "type": "string"
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "Stable identifier (letters, digits, - _ .). Auto-assigned if omitted. Used by MCP tools to address steps.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "title": {
+            "type": "string",
+            "description": "Short step title."
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "narrate"
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "Narration shown in the panel and read aloud (Markdown)."
+                    },
+                    "speech": {
+                      "description": "Plain-text override for what is spoken, when `text` contains code or symbols that read badly.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "text"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Narration: displayed and read aloud via text-to-speech."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "markdown"
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "Content shown in the panel, not spoken (Markdown)."
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "text"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Silent rich text: tables, lists, code snippets, links."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "spotlight"
+                    },
+                    "at": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                            },
+                            "symbol": {
+                              "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                              "type": "string"
+                            },
+                            "match": {
+                              "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                              "type": "string"
+                            },
+                            "endMatch": {
+                              "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                              "type": "string"
+                            },
+                            "lines": {
+                              "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                              "type": "array",
+                              "items": [
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              ],
+                              "additionalItems": false,
+                              "minItems": 2,
+                              "maxItems": 2
+                            }
+                          },
+                          "required": [
+                            "path"
+                          ],
+                          "additionalProperties": false,
+                          "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
+                        },
+                        {
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                              },
+                              "symbol": {
+                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                "type": "string"
+                              },
+                              "match": {
+                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                "type": "string"
+                              },
+                              "endMatch": {
+                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                "type": "string"
+                              },
+                              "lines": {
+                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                "type": "array",
+                                "items": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                ],
+                                "additionalItems": false,
+                                "minItems": 2,
+                                "maxItems": 2
+                              }
+                            },
+                            "required": [
+                              "path"
+                            ],
+                            "additionalProperties": false,
+                            "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
+                          }
+                        }
+                      ],
+                      "description": "Location(s) to keep bright. Everything else in those files is dimmed. The first one is revealed."
+                    },
+                    "note": {
+                      "description": "Short inline annotation rendered at the end of the first focused line.",
+                      "type": "string"
+                    },
+                    "dim": {
+                      "description": "Opacity of dimmed code, 0.05–1 (default 0.3).",
+                      "type": "number",
+                      "minimum": 0.05,
+                      "maximum": 1
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "at"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Spotlight: opens the file, dims everything except the focused code."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "highlight"
+                    },
+                    "targets": {
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "at": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                              },
+                              "symbol": {
+                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                "type": "string"
+                              },
+                              "match": {
+                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                "type": "string"
+                              },
+                              "endMatch": {
+                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                "type": "string"
+                              },
+                              "lines": {
+                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                "type": "array",
+                                "items": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                ],
+                                "additionalItems": false,
+                                "minItems": 2,
+                                "maxItems": 2
+                              }
+                            },
+                            "required": [
+                              "path"
+                            ],
+                            "additionalProperties": false,
+                            "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
+                          },
+                          "note": {
+                            "description": "Inline annotation for this target.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "at"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "reveal": {
+                      "description": "Open/reveal the first target (default true).",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "targets"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Highlight several ranges (possibly across files) without dimming, each with an optional note."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "quiz"
+                    },
+                    "question": {
+                      "type": "string",
+                      "description": "The question (Markdown)."
+                    },
+                    "kind": {
+                      "description": "single = one correct option, multiple = select all that apply, free = free-text answer graded by the agent. Default single.",
+                      "type": "string",
+                      "enum": [
+                        "single",
+                        "multiple",
+                        "free"
+                      ]
+                    },
+                    "options": {
+                      "description": "Required for single/multiple.",
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "text": {
+                            "type": "string",
+                            "description": "Option text (Markdown)."
+                          },
+                          "correct": {
+                            "description": "Whether this option is correct.",
+                            "type": "boolean"
+                          },
+                          "explain": {
+                            "description": "Explanation shown after answering (Markdown).",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "answer": {
+                      "description": "Reference answer for free-text questions; given to the grading agent, revealed after grading.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "question"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Quiz: multiple choice is graded locally, free-text is graded by the agent over MCP."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "exercise"
+                    },
+                    "prompt": {
+                      "type": "string",
+                      "description": "What the learner should implement or change (Markdown)."
+                    },
+                    "files": {
+                      "description": "Workspace-relative files the learner is expected to edit. Snapshotted when the step starts so a diff can be sent for grading. If omitted, `git diff` is used.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "hints": {
+                      "description": "Progressive hints revealed one at a time (Markdown).",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "solution": {
+                      "description": "Reference solution / explanation, revealable after a first attempt (Markdown).",
+                      "type": "string"
+                    },
+                    "grading": {
+                      "description": "agent (default): submission diff is sent to the agent via MCP for review. self: learner marks it done.",
+                      "type": "string",
+                      "enum": [
+                        "agent",
+                        "self"
+                      ]
+                    },
+                    "rubric": {
+                      "description": "Hidden grading criteria for the agent. Not shown to the learner.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "prompt"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Hands-on exercise. The learner edits real code and submits; the agent reviews the diff."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "command"
+                    },
+                    "label": {
+                      "type": "string",
+                      "description": "Button label, e.g. \"Run the router tests\"."
+                    },
+                    "command": {
+                      "type": "string",
+                      "description": "Shell command, run in a VS Code terminal only after the learner clicks."
+                    },
+                    "cwd": {
+                      "description": "Working directory relative to the workspace root.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "label",
+                    "command"
+                  ],
+                  "additionalProperties": false,
+                  "description": "A button that runs a shell command in the integrated terminal (always user-initiated)."
+                }
+              ]
+            },
+            "description": "Building blocks, executed/rendered together in order."
+          }
+        },
+        "required": [
+          "title",
+          "blocks"
+        ],
+        "additionalProperties": false,
+        "description": "One step of the walkthrough."
+      }
+    }
+  },
+  "required": [
+    "title",
+    "steps"
+  ],
+  "additionalProperties": false,
+  "description": "A Nautilus interactive code walkthrough."
+}

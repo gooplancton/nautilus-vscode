@@ -1,0 +1,253 @@
+{
+  "name": "nautilus-walkthroughs",
+  "displayName": "Nautilus — Interactive Code Walkthroughs",
+  "description": "Agent-authored, interactive walkthroughs of your codebase: spotlight, narration, quizzes and exercises. Agents can drive and edit them live over MCP.",
+  "version": "0.1.0",
+  "publisher": "nautilus",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gooplancton/nautilus-vscode"
+  },
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Education",
+    "Other"
+  ],
+  "keywords": [
+    "walkthrough",
+    "onboarding",
+    "tour",
+    "mcp",
+    "agent"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "nautilus",
+          "title": "Nautilus",
+          "icon": "media/nautilus.svg"
+        }
+      ]
+    },
+    "views": {
+      "nautilus": [
+        {
+          "type": "webview",
+          "id": "nautilus.player",
+          "name": "Walkthrough"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "nautilus.open",
+        "title": "Open Walkthrough…",
+        "category": "Nautilus",
+        "icon": "$(book)"
+      },
+      {
+        "command": "nautilus.next",
+        "title": "Next Step",
+        "category": "Nautilus",
+        "enablement": "nautilus.active"
+      },
+      {
+        "command": "nautilus.prev",
+        "title": "Previous Step",
+        "category": "Nautilus",
+        "enablement": "nautilus.active"
+      },
+      {
+        "command": "nautilus.close",
+        "title": "Close Walkthrough",
+        "category": "Nautilus",
+        "enablement": "nautilus.active"
+      },
+      {
+        "command": "nautilus.replayNarration",
+        "title": "Replay Narration",
+        "category": "Nautilus",
+        "enablement": "nautilus.active"
+      },
+      {
+        "command": "nautilus.stopNarration",
+        "title": "Stop Narration",
+        "category": "Nautilus"
+      },
+      {
+        "command": "nautilus.askAboutSelection",
+        "title": "Ask Agent About Selection",
+        "category": "Nautilus"
+      },
+      {
+        "command": "nautilus.copyTutorPrompt",
+        "title": "Copy 'Tutor Me' Prompt for Agent",
+        "category": "Nautilus"
+      },
+      {
+        "command": "nautilus.copyMcpConfig",
+        "title": "Copy MCP Config for Agent",
+        "category": "Nautilus"
+      },
+      {
+        "command": "nautilus.installSkill",
+        "title": "Install Authoring Skill into Workspace",
+        "category": "Nautilus"
+      },
+      {
+        "command": "nautilus.restartMcp",
+        "title": "Restart MCP Server",
+        "category": "Nautilus"
+      },
+      {
+        "command": "nautilus.showLog",
+        "title": "Show Log",
+        "category": "Nautilus"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "nautilus.open",
+          "when": "resourceFilename =~ /\\.walkthrough\\.json$/",
+          "group": "navigation"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "nautilus.open",
+          "when": "resourceFilename =~ /\\.walkthrough\\.json$/",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "nautilus.askAboutSelection",
+          "when": "editorHasSelection",
+          "group": "navigation@99"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "nautilus.open",
+          "when": "view == nautilus.player",
+          "group": "navigation"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "nautilus.next",
+        "key": "ctrl+alt+]",
+        "mac": "cmd+alt+]",
+        "when": "nautilus.active"
+      },
+      {
+        "command": "nautilus.prev",
+        "key": "ctrl+alt+[",
+        "mac": "cmd+alt+[",
+        "when": "nautilus.active"
+      },
+      {
+        "command": "nautilus.stopNarration",
+        "key": "ctrl+alt+.",
+        "mac": "cmd+alt+.",
+        "when": "nautilus.active"
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": "*.walkthrough.json",
+        "url": "./schema/walkthrough.schema.json"
+      }
+    ],
+    "configuration": {
+      "title": "Nautilus",
+      "properties": {
+        "nautilus.tts.engine": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "os",
+            "command",
+            "off"
+          ],
+          "default": "auto",
+          "markdownEnumDescriptions": [
+            "Use `nautilus.tts.command` if set, otherwise the OS voice.",
+            "OS voice: macOS `say`, Windows SAPI, Linux `spd-say`/`espeak-ng`/`espeak`.",
+            "Run `nautilus.tts.command` with the text on stdin.",
+            "No speech; narration is text-only."
+          ],
+          "description": "Text-to-speech engine for narration."
+        },
+        "nautilus.tts.command": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Shell command that speaks text read from **stdin**, e.g. Piper: `piper --model ~/voices/en_US-amy-medium.onnx --output-raw | aplay -r 22050 -f S16_LE -t raw -`"
+        },
+        "nautilus.tts.voice": {
+          "type": "string",
+          "default": "",
+          "description": "Voice name passed to the OS engine (e.g. 'Samantha' on macOS, 'en-us' for espeak)."
+        },
+        "nautilus.tts.rate": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0.5,
+          "maximum": 2,
+          "description": "Speech rate multiplier."
+        },
+        "nautilus.tts.autoplay": {
+          "type": "boolean",
+          "default": true,
+          "description": "Read narration aloud automatically when a step opens."
+        },
+        "nautilus.mcp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run the local MCP server so agents can drive walkthroughs."
+        },
+        "nautilus.mcp.port": {
+          "type": "number",
+          "default": 7337,
+          "description": "Port of the local MCP server (127.0.0.1). Use a different port per VS Code window/workspace."
+        },
+        "nautilus.mcp.token": {
+          "type": "string",
+          "default": "",
+          "description": "Optional bearer token required by the MCP server (Authorization: Bearer <token>)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "tsc -p . && node --test out/test/*.test.js",
+    "schema": "npm run build && node scripts/gen-schema.cjs",
+    "package": "npm run schema && npx @vscode/vsce package --no-dependencies --skip-license",
+    "vscode:prepublish": "npm run schema"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "diff": "^9.0.0",
+    "markdown-it": "^15.0.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^20.19.43",
+    "@types/vscode": "1.95",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  }
+}

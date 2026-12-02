@@ -1,0 +1,347 @@
+// @ts-check
+// Nautilus walkthrough panel. Renders the view model sent by the extension.
+(function () {
+  // @ts-ignore
+  const vscode = acquireVsCodeApi();
+  const app = /** @type {HTMLElement} */ (document.getElementById('app'));
+
+  /** Draft inputs survive re-renders (the model is re-sent on every change). */
+  const drafts = /** @type {Record<string, any>} */ (vscode.getState()?.drafts ?? {});
+  let lastStepKey = '';
+
+  const post = (msg) => vscode.postMessage(msg);
+  const saveDrafts = () => vscode.setState({ drafts });
+
+  /**
+   * Tiny element helper.
+   * @param {string} tag
+   * @param {Record<string, any>} [props]
+   * @param {...any} children
+   */
+  function h(tag, props, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props ?? {})) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'html') el.innerHTML = v; // Markdown rendered by the extension (raw HTML disabled)
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2).toLowerCase(), v);
+      else if (k === 'value') /** @type {any} */ (el).value = v;
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const c of children.flat()) {
+      if (c === undefined || c === null || c === false) continue;
+      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return el;
+  }
+
+  const md = (html, cls = 'md') => h('div', { class: cls, html });
+
+  function render(m) {
+    const stepKey = m.loaded ? `${m.title}#${m.step?.id}` : '';
+    const scroll = window.scrollY;
+    app.replaceChildren(m.loaded ? walkthroughView(m) : emptyView(m));
+    if (stepKey !== lastStepKey) {
+      window.scrollTo(0, 0);
+      lastStepKey = stepKey;
+    } else {
+      window.scrollTo(0, scroll);
+    }
+  }
+
+  // ------------------------------------------------------------------ empty
+
+  function emptyView(m) {
+    return h(
+      'div',
+      { class: 'empty' },
+      h('h2', {}, 'Nautilus'),
+      h('p', {}, 'Interactive walkthroughs of your codebase.'),
+      m.files.length
+        ? h(
+            'div',
+            { class: 'file-list' },
+            h('h3', {}, 'Walkthroughs in this workspace'),
+            m.files.map((f) => h('button', { class: 'link-btn', onclick: () => post({ kind: 'open', path: f }) }, f)),
+          )
+        : h('p', { class: 'muted' }, 'No *.walkthrough.json files found yet. Ask your agent to create one (see the Nautilus skill).'),
+      h('button', { onclick: () => post({ kind: 'open' }) }, 'Open walkthrough…'),
+      agentBadge(m),
+    );
+  }
+
+  function agentBadge(m) {
+    if (!m.mcp) return h('div', { class: 'agent off' }, 'MCP server off');
+    return h(
+      'div',
+      { class: `agent ${m.agentListening ? 'on' : ''}`, title: m.mcp },
+      h('span', { class: 'dot' }),
+      m.agentListening ? 'Agent listening' : 'Agent not listening',
+    );
+  }
+
+  // ----------------------------------------------------------- walkthrough
+
+  function walkthroughView(m) {
+    const step = m.step;
+    const header = h(
+      'header',
+      {},
+      h('div', { class: 'row' }, h('span', { class: 'wt-title', title: m.file ?? '' }, m.title), h('button', { class: 'icon', title: 'Close walkthrough', onclick: () => post({ kind: 'close' }) }, '✕')),
+      h(
+        'div',
+        { class: 'progress', title: `Step ${m.index + 1} of ${m.count}` },
+        m.steps.map((s, i) =>
+          h('button', {
+            class: `pip ${i === m.index ? 'current' : ''} ${s.complete ? 'done' : ''} ${s.ephemeral ? 'live' : ''}`,
+            title: `${i + 1}. ${s.title}`,
+            onclick: () => post({ kind: 'nav', target: i }),
+          }),
+        ),
+      ),
+      h('div', { class: 'row meta' }, h('span', {}, `Step ${m.index + 1} / ${m.count}`), agentBadge(m)),
+    );
+
+    if (!step) {
+      return h('div', {}, header, h('p', { class: 'muted' }, 'This walkthrough has no steps yet.'));
+    }
+
+    const blocks = step.blocks.map((b) => blockView(b, step, m));
+    const nav = h(
+      'nav',
+      {},
+      h('button', { class: 'secondary', disabled: m.index === 0, onclick: () => post({ kind: 'nav', target: 'prev' }) }, '‹ Back'),
+      m.hasNarration
+        ? h(
+            'button',
+            { class: 'secondary', title: m.speaking ? 'Stop narration' : `Replay narration (${m.tts})`, onclick: () => post({ kind: m.speaking ? 'stopSpeaking' : 'speak' }) },
+            m.speaking ? '■ Stop' : '🔊 Play',
+          )
+        : null,
+      h(
+        'button',
+        { onclick: () => post({ kind: 'nav', target: 'next' }), title: m.stepComplete ? '' : 'You have unfinished quizzes/exercises on this step' },
+        m.isLast ? 'Finish ✓' : m.stepComplete ? 'Next ›' : 'Skip ›',
+      ),
+    );
+
+    return h(
+      'div',
+      {},
+      header,
+      h('h2', { class: `step-title ${step.ephemeral ? 'live' : ''}` }, step.ephemeral ? h('span', { class: 'tag' }, 'live') : null, step.title),
+      m.index === 0 && m.description ? md(m.description, 'md description') : null,
+      blocks,
+      nav,
+      questionsView(m),
+    );
+  }
+
+  function blockView(b, step, m) {
+    switch (b.type) {
+      case 'narrate':
+        return h('section', { class: 'block narrate' }, md(b.html));
+      case 'markdown':
+        return h('section', { class: 'block' }, md(b.html));
+      case 'spotlight':
+      case 'highlight':
+        return h(
+          'section',
+          { class: 'block locs' },
+          b.targets.map((t, ti) =>
+            h(
+              'div',
+              { class: 'loc' },
+              h('button', { class: 'chip', title: 'Show in editor', onclick: () => post({ kind: 'reveal', block: b.index, target: ti }) }, `📍 ${t.label}`),
+              t.note ? h('span', { class: 'note' }, t.note) : null,
+              t.warning ? h('div', { class: 'warn' }, `⚠ ${t.warning}`) : null,
+              t.error ? h('div', { class: 'error' }, `✖ ${t.error}`) : null,
+            ),
+          ),
+        );
+      case 'quiz':
+        return quizView(b, step);
+      case 'exercise':
+        return exerciseView(b, step, m);
+      case 'command':
+        return h(
+          'section',
+          { class: 'block command' },
+          h('button', { class: 'secondary', title: b.command, onclick: () => post({ kind: 'runCommand', block: b.index }) }, `▶ ${b.label}`),
+          h('code', {}, b.command),
+        );
+      default:
+        return h('section', { class: 'block muted' }, `Unknown block type ${b.type}`);
+    }
+  }
+
+  function quizView(b, step) {
+    const p = b.progress;
+    const draftKey = `quiz:${step.id}:${b.index}`;
+    const answered = !!p;
+    const body = [h('div', { class: 'block-label' }, b.kind === 'free' ? 'Question' : b.kind === 'multiple' ? 'Quiz · select all that apply' : 'Quiz'), md(b.questionHtml)];
+
+    if (b.kind === 'free') {
+      const ta = h('textarea', {
+        rows: 4,
+        placeholder: 'Your answer…',
+        value: drafts[draftKey] ?? p?.text ?? '',
+        oninput: (e) => { drafts[draftKey] = e.target.value; saveDrafts(); },
+      });
+      body.push(ta);
+      if (p?.status === 'awaiting-grade') body.push(h('div', { class: 'status pending' }, '⏳ Waiting for your agent to grade this answer…'));
+      body.push(
+        h('button', {
+          onclick: () => {
+            const text = /** @type {HTMLTextAreaElement} */ (ta).value.trim();
+            if (text) post({ kind: 'quiz', block: b.index, text });
+          },
+        }, answered ? 'Resubmit' : 'Submit answer'),
+      );
+    } else {
+      const sel = new Set(drafts[draftKey] ?? p?.selected ?? []);
+      const multiple = b.kind === 'multiple';
+      body.push(
+        h(
+          'div',
+          { class: 'options' },
+          b.options.map((o, i) => {
+            const chosen = (p?.selected ?? []).includes(i);
+            const cls = answered ? (o.correct ? 'correct' : chosen ? 'wrong' : '') : '';
+            return h(
+              'label',
+              { class: `option ${cls}` },
+              h('input', {
+                type: multiple ? 'checkbox' : 'radio',
+                name: draftKey,
+                checked: sel.has(i),
+                onchange: (e) => {
+                  if (!multiple) sel.clear();
+                  e.target.checked ? sel.add(i) : sel.delete(i);
+                  drafts[draftKey] = [...sel];
+                  saveDrafts();
+                },
+              }),
+              md(o.html, 'md inline'),
+              answered && o.explainHtml && (chosen || o.correct) ? md(o.explainHtml, 'md explain') : null,
+            );
+          }),
+        ),
+      );
+      body.push(h('button', { onclick: () => post({ kind: 'quiz', block: b.index, selected: [...sel] }) }, answered ? 'Try again' : 'Check answer'));
+    }
+
+    if (p && p.correct !== undefined && p.status !== 'awaiting-grade') {
+      body.push(h('div', { class: `status ${p.correct ? 'ok' : 'bad'}` }, p.correct ? '✓ Correct' : '✗ Not quite'));
+    }
+    if (p?.feedbackHtml) body.push(md(p.feedbackHtml, 'md feedback'));
+    if (b.answerHtml) body.push(h('details', {}, h('summary', {}, 'Reference answer'), md(b.answerHtml)));
+    return h('section', { class: 'block quiz' }, body);
+  }
+
+  function exerciseView(b, step, m) {
+    const p = b.progress;
+    const noteKey = `ex:${step.id}:${b.index}`;
+    const body = [
+      h('div', { class: 'block-label' }, 'Exercise'),
+      md(b.promptHtml),
+      b.files.length
+        ? h('div', { class: 'files' }, b.files.map((f) => h('button', { class: 'chip', onclick: () => post({ kind: 'link', href: f }) }, `📄 ${f}`)))
+        : null,
+    ];
+    for (const hint of b.hintsHtml) body.push(h('div', { class: 'hint' }, h('strong', {}, '💡 Hint'), md(hint)));
+    const statusText = {
+      todo: null,
+      submitted: '⏳ Submitted. Waiting for your agent to review…',
+      passed: '✓ Passed',
+      failed: '✗ Needs another look',
+      done: '✓ Marked as done',
+    }[p.status];
+    if (statusText) body.push(h('div', { class: `status ${p.status === 'passed' || p.status === 'done' ? 'ok' : p.status === 'failed' ? 'bad' : 'pending'}` }, statusText));
+    if (p.feedbackHtml) body.push(md(p.feedbackHtml, 'md feedback'));
+    if (p.status === 'submitted' && !m.agentListening) {
+      body.push(
+        h('div', { class: 'muted small' }, 'Your agent is not listening right now. ',
+          h('button', { class: 'link-btn', onclick: () => post({ kind: 'copyAgentPrompt', block: b.index }) }, 'Copy a prompt'),
+          ' to paste into your agent.'),
+      );
+    }
+    if (b.solutionHtml) body.push(h('details', { open: true }, h('summary', {}, 'Reference solution'), md(b.solutionHtml)));
+
+    const note = h('textarea', {
+      rows: 2,
+      placeholder: b.grading === 'agent' ? 'Optional note for the reviewer…' : 'Optional note…',
+      value: drafts[noteKey] ?? '',
+      oninput: (e) => { drafts[noteKey] = e.target.value; saveDrafts(); },
+    });
+    const actions = h(
+      'div',
+      { class: 'actions' },
+      h('button', {
+        onclick: () => {
+          post({ kind: 'submitExercise', block: b.index, note: /** @type {HTMLTextAreaElement} */ (note).value.trim() || undefined });
+          delete drafts[noteKey];
+          saveDrafts();
+        },
+      }, b.grading === 'agent' ? (p.attempts ? 'Resubmit for review' : 'Submit for review') : 'Mark as done'),
+      b.hasMoreHints ? h('button', { class: 'secondary', onclick: () => post({ kind: 'hint', block: b.index }) }, 'Hint') : null,
+      b.canRevealSolution ? h('button', { class: 'secondary', onclick: () => post({ kind: 'solution', block: b.index }) }, 'Show solution') : null,
+    );
+    if (p.status !== 'passed' && p.status !== 'done') body.push(note, actions);
+    return h('section', { class: 'block exercise' }, body);
+  }
+
+  function questionsView(m) {
+    const key = 'ask';
+    const ta = h('textarea', {
+      rows: 2,
+      placeholder: m.agentListening ? 'Ask your agent about this step…' : 'Ask a question (your agent picks it up when it listens)…',
+      value: drafts[key] ?? '',
+      oninput: (e) => { drafts[key] = e.target.value; saveDrafts(); },
+      onkeydown: (e) => {
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send();
+      },
+    });
+    function send() {
+      const text = /** @type {HTMLTextAreaElement} */ (ta).value.trim();
+      if (!text) return;
+      post({ kind: 'ask', text });
+      delete drafts[key];
+      saveDrafts();
+    }
+    return h(
+      'section',
+      { class: 'qa' },
+      m.questions.map((q) =>
+        h(
+          'div',
+          { class: 'qa-item' },
+          h('div', { class: 'q' }, h('strong', {}, 'You: '), q.text),
+          q.answerHtml ? md(q.answerHtml, 'md a') : h('div', { class: 'muted small' }, '⏳ waiting for an answer…'),
+        ),
+      ),
+      ta,
+      h('button', { class: 'secondary', onclick: send }, 'Ask'),
+    );
+  }
+
+  // ------------------------------------------------------------- plumbing
+
+  // Links inside Markdown: let the extension open files / URLs.
+  document.addEventListener('click', (e) => {
+    const a = /** @type {HTMLElement} */ (e.target).closest('a');
+    if (a && a.getAttribute('href')) {
+      e.preventDefault();
+      post({ kind: 'link', href: a.getAttribute('href') });
+    }
+  });
+
+  window.addEventListener('message', (e) => {
+    if (e.data?.kind === 'model') render(e.data.model);
+    if (e.data?.kind === 'clearDrafts') {
+      for (const k of Object.keys(drafts)) delete drafts[k];
+      saveDrafts();
+    }
+  });
+  post({ kind: 'ready' });
+})();

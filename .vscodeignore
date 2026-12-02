@@ -1,0 +1,11 @@
+src/**
+out/**
+scripts/**
+node_modules/**
+walkthroughs/**
+dist/core.js
+dist/*.map
+tsconfig.json
+.gitignore
+**/*.ts
+.vscode/**

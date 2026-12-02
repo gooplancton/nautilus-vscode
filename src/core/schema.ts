@@ -1,0 +1,256 @@
+/**
+ * Walkthrough schema — the single source of truth.
+ *
+ * Everything else derives from these zod schemas: TypeScript types, the JSON
+ * Schema shipped for editor validation (schema/walkthrough.schema.json), and
+ * the input schemas of the MCP tools the agent calls.
+ *
+ * NOTE: this module must not import `vscode` — it is shared with the MCP
+ * server and unit tests that run under plain Node.
+ */
+import { z } from 'zod';
+
+/**
+ * A place in the code. Anchors are resolved in priority order
+ * `symbol` → `match` → `lines`, so walkthroughs survive code drifting around
+ * (which happens a lot in fast-moving, AI-generated codebases).
+ */
+export const LocationSchema = z
+  .object({
+    path: z
+      .string()
+      .min(1)
+      .describe('File path relative to the workspace root, e.g. "src/server/router.ts".'),
+    symbol: z
+      .string()
+      .optional()
+      .describe(
+        'Dotted symbol path resolved via the language server, e.g. "OrderService.submit" or "handleRequest". Most robust anchor; preferred.',
+      ),
+    match: z
+      .string()
+      .optional()
+      .describe(
+        'Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.',
+      ),
+    endMatch: z
+      .string()
+      .optional()
+      .describe('Literal text marking the end of the range; searched for after `match`. The range ends on its line.'),
+    lines: z
+      .tuple([z.number().int().min(1), z.number().int().min(1)])
+      .optional()
+      .describe('1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.'),
+  })
+  .describe('A code location. Provide at least one of symbol, match or lines (otherwise the whole file).');
+
+export type Location = z.infer<typeof LocationSchema>;
+
+const markdown = (what: string) => z.string().describe(`${what} (Markdown).`);
+
+export const NarrateBlockSchema = z
+  .object({
+    type: z.literal('narrate'),
+    text: markdown('Narration shown in the panel and read aloud'),
+    speech: z
+      .string()
+      .optional()
+      .describe('Plain-text override for what is spoken, when `text` contains code or symbols that read badly.'),
+  })
+  .describe('Narration: displayed and read aloud via text-to-speech.');
+
+export const MarkdownBlockSchema = z
+  .object({
+    type: z.literal('markdown'),
+    text: markdown('Content shown in the panel, not spoken'),
+  })
+  .describe('Silent rich text: tables, lists, code snippets, links.');
+
+export const SpotlightBlockSchema = z
+  .object({
+    type: z.literal('spotlight'),
+    at: z.union([LocationSchema, z.array(LocationSchema).min(1)]).describe(
+      'Location(s) to keep bright. Everything else in those files is dimmed. The first one is revealed.',
+    ),
+    note: z.string().optional().describe('Short inline annotation rendered at the end of the first focused line.'),
+    dim: z
+      .number()
+      .min(0.05)
+      .max(1)
+      .optional()
+      .describe('Opacity of dimmed code, 0.05–1 (default 0.3).'),
+  })
+  .describe('Spotlight: opens the file, dims everything except the focused code.');
+
+export const HighlightBlockSchema = z
+  .object({
+    type: z.literal('highlight'),
+    targets: z
+      .array(
+        z.object({
+          at: LocationSchema,
+          note: z.string().optional().describe('Inline annotation for this target.'),
+        }),
+      )
+      .min(1),
+    reveal: z.boolean().optional().describe('Open/reveal the first target (default true).'),
+  })
+  .describe('Highlight several ranges (possibly across files) without dimming, each with an optional note.');
+
+export const QuizOptionSchema = z.object({
+  text: z.string().describe('Option text (Markdown).'),
+  correct: z.boolean().optional().describe('Whether this option is correct.'),
+  explain: z.string().optional().describe('Explanation shown after answering (Markdown).'),
+});
+
+export const QuizBlockSchema = z
+  .object({
+    type: z.literal('quiz'),
+    question: markdown('The question'),
+    kind: z
+      .enum(['single', 'multiple', 'free'])
+      .optional()
+      .describe('single = one correct option, multiple = select all that apply, free = free-text answer graded by the agent. Default single.'),
+    options: z.array(QuizOptionSchema).optional().describe('Required for single/multiple.'),
+    answer: z
+      .string()
+      .optional()
+      .describe('Reference answer for free-text questions; given to the grading agent, revealed after grading.'),
+  })
+  .describe('Quiz: multiple choice is graded locally, free-text is graded by the agent over MCP.');
+
+export const ExerciseBlockSchema = z
+  .object({
+    type: z.literal('exercise'),
+    prompt: markdown('What the learner should implement or change'),
+    files: z
+      .array(z.string())
+      .optional()
+      .describe('Workspace-relative files the learner is expected to edit. Snapshotted when the step starts so a diff can be sent for grading. If omitted, `git diff` is used.'),
+    hints: z.array(z.string()).optional().describe('Progressive hints revealed one at a time (Markdown).'),
+    solution: z.string().optional().describe('Reference solution / explanation, revealable after a first attempt (Markdown).'),
+    grading: z
+      .enum(['agent', 'self'])
+      .optional()
+      .describe('agent (default): submission diff is sent to the agent via MCP for review. self: learner marks it done.'),
+    rubric: z.string().optional().describe('Hidden grading criteria for the agent. Not shown to the learner.'),
+  })
+  .describe('Hands-on exercise. The learner edits real code and submits; the agent reviews the diff.');
+
+export const CommandBlockSchema = z
+  .object({
+    type: z.literal('command'),
+    label: z.string().describe('Button label, e.g. "Run the router tests".'),
+    command: z.string().describe('Shell command, run in a VS Code terminal only after the learner clicks.'),
+    cwd: z.string().optional().describe('Working directory relative to the workspace root.'),
+  })
+  .describe('A button that runs a shell command in the integrated terminal (always user-initiated).');
+
+export const BlockSchema = z.discriminatedUnion('type', [
+  NarrateBlockSchema,
+  MarkdownBlockSchema,
+  SpotlightBlockSchema,
+  HighlightBlockSchema,
+  QuizBlockSchema,
+  ExerciseBlockSchema,
+  CommandBlockSchema,
+]);
+
+export type Block = z.infer<typeof BlockSchema>;
+export type NarrateBlock = z.infer<typeof NarrateBlockSchema>;
+export type SpotlightBlock = z.infer<typeof SpotlightBlockSchema>;
+export type HighlightBlock = z.infer<typeof HighlightBlockSchema>;
+export type QuizBlock = z.infer<typeof QuizBlockSchema>;
+export type ExerciseBlock = z.infer<typeof ExerciseBlockSchema>;
+export type CommandBlock = z.infer<typeof CommandBlockSchema>;
+
+export const StepSchema = z
+  .object({
+    id: z
+      .string()
+      .regex(/^[A-Za-z0-9_.-]+$/)
+      .optional()
+      .describe('Stable identifier (letters, digits, - _ .). Auto-assigned if omitted. Used by MCP tools to address steps.'),
+    title: z.string().describe('Short step title.'),
+    blocks: z.array(BlockSchema).describe('Building blocks, executed/rendered together in order.'),
+  })
+  .describe('One step of the walkthrough.');
+
+export type Step = z.infer<typeof StepSchema>;
+
+export const WalkthroughSchema = z
+  .object({
+    $schema: z.string().optional(),
+    version: z.literal(1).optional().describe('Schema version (1).'),
+    title: z.string(),
+    description: z.string().optional().describe('What the learner will understand by the end (Markdown).'),
+    steps: z.array(StepSchema),
+  })
+  .describe('A Nautilus interactive code walkthrough.');
+
+export type Walkthrough = z.infer<typeof WalkthroughSchema>;
+
+/** Steps after normalisation always carry an id. */
+export type NormalizedStep = Step & { id: string; /** Added live by the agent via `present`; not saved. */ ephemeral?: boolean };
+export type NormalizedWalkthrough = Omit<Walkthrough, 'steps'> & { steps: NormalizedStep[] };
+
+export class WalkthroughValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WalkthroughValidationError';
+  }
+}
+
+/** Validate and normalise (assign missing step ids, de-duplicate). Throws WalkthroughValidationError. */
+export function parseWalkthrough(input: unknown): NormalizedWalkthrough {
+  const result = WalkthroughSchema.safeParse(input);
+  if (!result.success) {
+    throw new WalkthroughValidationError(z.prettifyError(result.error));
+  }
+  const wt = result.data;
+  const seen = new Set<string>();
+  const steps = wt.steps.map((s) => ({ ...s, id: uniqueStepId(s.id, seen) }));
+  return { ...wt, steps };
+}
+
+export function parseStep(input: unknown, existingIds: Iterable<string>): NormalizedStep {
+  const result = StepSchema.safeParse(input);
+  if (!result.success) {
+    throw new WalkthroughValidationError(z.prettifyError(result.error));
+  }
+  return { ...result.data, id: result.data.id ?? uniqueStepId(undefined, new Set(existingIds)) };
+}
+
+export function parseBlocks(input: unknown): Block[] {
+  const result = z.array(BlockSchema).safeParse(input);
+  if (!result.success) {
+    throw new WalkthroughValidationError(z.prettifyError(result.error));
+  }
+  return result.data;
+}
+
+function uniqueStepId(wanted: string | undefined, seen: Set<string>): string {
+  let id = wanted;
+  if (!id || seen.has(id)) {
+    let n = seen.size + 1;
+    const base = wanted ?? 'step';
+    do {
+      id = `${base}-${n++}`;
+    } while (seen.has(id));
+  }
+  seen.add(id);
+  return id;
+}
+
+/** Serialise for saving: drops ephemeral steps. */
+export function serializeWalkthrough(wt: NormalizedWalkthrough): Walkthrough {
+  const { steps, ...rest } = wt;
+  return {
+    ...rest,
+    steps: steps.filter((s) => !s.ephemeral).map(({ ephemeral: _e, ...s }) => s),
+  };
+}
+
+export function walkthroughJsonSchema(): unknown {
+  return z.toJSONSchema(WalkthroughSchema, { target: 'draft-7' });
+}

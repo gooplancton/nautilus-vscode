@@ -1,0 +1,85 @@
+---
+name: nautilus-walkthrough
+description: Create, run and tutor interactive code walkthroughs (Nautilus) that teach the user how a part of this codebase works, with spotlighted code, spoken narration, quizzes and hands-on exercises in VS Code. Use when the user wants to understand, learn, onboard onto, or be walked/toured through a feature, module, flow or file, or asks for a walkthrough, tour, lesson, quiz or exercise about the code.
+---
+
+# Nautilus walkthroughs
+
+Nautilus is a VS Code extension that plays **walkthroughs**: JSON files that guide the learner through real code step by step. Your job is to turn your understanding of the codebase into a lesson the learner can *experience*: you point at code, explain it out loud, check their understanding, and have them change it.
+
+The learner is a capable engineer who is new to this codebase, which is large and largely AI-generated. They need **mental models**: where things live, how data and control flow, why it is built this way, and what to touch when they implement a feature. They do not need line-by-line paraphrase.
+
+## Workflow
+
+1. **Scope.** Settle what to teach (a feature, a request flow, a module, "what do I need to know to implement X"), and roughly how long (default 8–15 steps, ~15 minutes). If the request is vague, ask one or two questions. Otherwise pick a sensible scope and say what it is.
+2. **Research.** Read the code for real. Find the entry points, follow the main path end to end, note the key types and data shapes, the extension points, the tests, and the non-obvious bits (conventions, gotchas, why it's structured that way). Prefer the path the learner will actually touch.
+3. **Outline.** One idea per step, ordered from the big picture to the details:
+   orientation (what and why) → entry point → core path, in the order execution happens → key data structures → edge cases and error handling → how to extend it → wrap-up. Put a quiz after every 2–4 explanatory steps, and at least one exercise near the end.
+4. **Write the JSON** (format below) to `walkthroughs/<kebab-slug>.walkthrough.json`. The extension finds `**/*.walkthrough.json` and validates it against its schema.
+5. **Verify every anchor.** For each location, re-open the file and confirm that the `symbol` exists with exactly that (dotted) name, or that the `match` text appears verbatim. Copy `match` strings from the file; never retype them from memory. A broken anchor makes the spotlight fall back to `lines`, or to the whole file.
+6. **Deliver.** If the `nautilus` MCP tools are available, call `load_walkthrough` with the path. It validates the file and opens it in the learner's VS Code; fix any errors it reports. Then offer to tutor (below). Without MCP, tell the learner to run **Nautilus: Open Walkthrough…**.
+
+## Format
+
+```json
+{
+  "title": "How checkout works",
+  "description": "By the end you'll know how a cart becomes an order and where to add a new payment method.",
+  "steps": [
+    {
+      "id": "entry",
+      "title": "Where checkout starts",
+      "blocks": [
+        { "type": "spotlight", "at": { "path": "src/api/checkout.ts", "symbol": "checkoutHandler" }, "note": "HTTP entry point" },
+        { "type": "narrate", "text": "Everything starts in `checkoutHandler`. Notice it does almost nothing itself: it validates the cart and hands off to `OrderService`. That's the pattern across this API layer, so handlers stay thin." }
+      ]
+    }
+  ]
+}
+```
+
+Each step has a stable kebab-case `id`, a short `title`, and `blocks`. The blocks of a step run together: the spotlight opens, narration plays, and the quiz shows below it.
+
+### Locations
+
+`{ "path": "src/x.ts", "symbol": "Class.method" }`. Anchors are tried in order:
+- `symbol`: a dotted path from the language server's outline (`OrderService.submit`, `handleRequest`, `Config`). **Preferred**, because it survives code moving.
+- `match` (+ optional `endMatch`): a literal, distinctive snippet copied from the file. The range spans from the line containing `match` to the line containing `endMatch`. Use it for things that aren't symbols (a config block, a route table entry, a few lines inside a long function).
+- `lines`: `[start, end]`, 1-based and inclusive. Use it only as a fallback alongside `symbol`/`match`. Combined with `match`, it keeps the span length.
+
+Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
+
+### Blocks
+
+| type | fields | use |
+|---|---|---|
+| `spotlight` | `at` (location or array), `note?`, `dim?` (0.05–1, default 0.3) | Opens the file and dims everything except the focus. The main way to show code. |
+| `highlight` | `targets: [{at, note?}]`, `reveal?` | Marks several places at once (call sites, the files of a layer) without dimming. Each gets a clickable chip. |
+| `narrate` | `text` (Markdown), `speech?` | Shown, and read aloud with TTS. Main explanation channel. |
+| `markdown` | `text` | Shown, not spoken: tables, lists, snippets, links. Links like `[router](src/router.ts#L10-L20)` open the code. |
+| `quiz` | `question`, `kind` (`single`/`multiple`/`free`), `options[{text, correct?, explain?}]`, `answer?` | Single/multiple choice is graded instantly. `free` text is graded by you over MCP against `answer`. |
+| `exercise` | `prompt`, `files?`, `hints?[]`, `solution?`, `rubric?`, `grading` (`agent`/`self`) | The learner edits real code and submits. You get the diff and review it. |
+| `command` | `label`, `command`, `cwd?` | A button that runs a shell command in a terminal (tests, a script, a curl). Only runs on click. |
+
+### Writing good content
+
+- **Narration is spoken.** Keep each block to 2–5 conversational sentences, and talk the way a senior colleague would at your desk. Explain *why*, not just *what*. Code symbols read badly aloud: when `text` has code, add a plain `speech` version (e.g. text "`useCart()` returns `{items, total}`" → speech "the use cart hook returns the items and the total").
+- **Connect to action.** Say what this means for someone implementing a feature: "If you add a new payment method, this switch is the only place you need to touch."
+- **Quizzes test understanding**, not trivia: "where would you add…", "what happens if…", "why does X go through Y". Give plausible distractors, and give every option an `explain` that teaches something.
+- **Exercises are small and real.** Have the learner change behaviour in a way that confirms their mental model: add a field end to end, add a validation, write a test for an edge case. List the `files` they'll edit, so the diff is scoped to them. Give 2–3 progressive `hints` (direction → location → near-solution). Include a `rubric` (hidden criteria for your review) and a `solution`. Suggest that they work on a scratch branch.
+- Use `highlight` to show breadth ("these 4 handlers all follow the same pattern") and `spotlight` to show depth.
+
+## Tutoring over MCP (when the `nautilus` tools are available)
+
+You can drive the walkthrough live while the learner goes through it:
+
+- `get_state`: where the learner is, the current step, their progress and open questions, and what they have open or selected in the editor.
+- `wait_for_event` (long-poll): **call it in a loop** while the learner is in a walkthrough. React to each event:
+  - `exercise_submitted` (`needsGrading: true`): read the `diff` (and the files, if needed), check it against `prompt`/`rubric`, and run relevant tests if that's cheap. Then call `grade_exercise` with specific, encouraging Markdown feedback. If it fails, point at the problem and nudge, without handing over the solution.
+  - `quiz_answered`: for `free` answers (`needsGrading`), call `grade_quiz`. For a wrong choice answer, consider `present`ing a short clarifying spotlight.
+  - `user_question`: call `answer_question`. If showing code helps, follow up with `present` (a spotlight + narration). It appears as a temporary "live" step right after the current one.
+  - `step_changed` / `walkthrough_finished`: usually just keep listening. At the end, offer a follow-up walkthrough or exercise.
+- Improve as you go: if the learner struggles with a step, `upsert_step` a clearer version (the same `id` replaces it) or insert a bridging step, then `save_walkthrough`, so the file gets better for the next person.
+- `present` also works with no walkthrough loaded. Use it to answer "show me where X happens" ad hoc.
+
+Stop looping when the learner says they're done or the walkthrough is finished and they've declined more.

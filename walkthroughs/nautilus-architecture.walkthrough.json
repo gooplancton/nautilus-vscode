@@ -1,0 +1,129 @@
+{
+  "title": "How Nautilus works",
+  "description": "A tour of this extension's own code: how a walkthrough file becomes spotlights and narration, and how an agent drives it over MCP. Also a working example of every block type.",
+  "steps": [
+    {
+      "id": "big-picture",
+      "title": "The big picture",
+      "blocks": [
+        {
+          "type": "narrate",
+          "text": "Nautilus has three layers. A **schema** that defines what a walkthrough is, a pure **session** state machine, and a **VS Code layer** that turns state changes into editor effects. The MCP server talks to the session directly. That's why the core never imports `vscode`.",
+          "speech": "Nautilus has three layers. A schema that defines what a walkthrough is, a pure session state machine, and a VS Code layer that turns state changes into editor effects. The MCP server talks to the session directly, which is why the core never imports VS Code."
+        },
+        {
+          "type": "markdown",
+          "text": "| Layer | Files |\n|---|---|\n| Schema (source of truth) | [src/core/schema.ts](src/core/schema.ts) |\n| Session + events | [src/core/session.ts](src/core/session.ts), [src/core/events.ts](src/core/events.ts) |\n| MCP server | [src/core/mcpServer.ts](src/core/mcpServer.ts) |\n| VS Code glue | [src/extension.ts](src/extension.ts), `src/vscode/*` |"
+        }
+      ]
+    },
+    {
+      "id": "schema",
+      "title": "Blocks are a discriminated union",
+      "blocks": [
+        {
+          "type": "spotlight",
+          "at": { "path": "src/core/schema.ts", "match": "export const BlockSchema = z.discriminatedUnion", "endMatch": "]);" },
+          "note": "every block type lives here"
+        },
+        {
+          "type": "narrate",
+          "text": "Every building block is a zod schema, and they're combined into one discriminated union on `type`. The same schemas generate the JSON Schema used for editor validation and the input schemas of the MCP tools. Add a block type here and the agent learns about it automatically.",
+          "speech": "Every building block is a zod schema, and they're combined into one discriminated union on the type field. The same schemas generate the JSON schema used for editor validation and the input schemas of the MCP tools. Add a block type here and the agent learns about it automatically."
+        }
+      ]
+    },
+    {
+      "id": "anchors",
+      "title": "Anchors that survive code drift",
+      "blocks": [
+        {
+          "type": "spotlight",
+          "at": { "path": "src/vscode/anchors.ts", "symbol": "resolveLocation" },
+          "note": "symbol → match → lines"
+        },
+        {
+          "type": "narrate",
+          "text": "AI-generated codebases move fast, so line numbers rot. A location is resolved by **symbol** first (through the language server), then by a literal **match**, then by **lines**. When a preferred anchor fails, the panel shows a drift warning instead of silently pointing at the wrong code."
+        }
+      ]
+    },
+    {
+      "id": "quiz-anchors",
+      "title": "Check: anchors",
+      "blocks": [
+        {
+          "type": "quiz",
+          "question": "A location has both `symbol: \"OrderService.submit\"` and `lines: [40, 60]`. Someone adds 30 lines at the top of the file. What gets spotlighted?",
+          "options": [
+            { "text": "Lines 40–60, now the wrong code", "explain": "Lines are only the last resort." },
+            { "text": "`OrderService.submit`, wherever it moved to", "correct": true, "explain": "The symbol is resolved first through the language server, so it follows the code." },
+            { "text": "Nothing, the step errors out", "explain": "Resolution falls back gracefully. Only a missing file is an error." }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "activation",
+      "title": "From state change to spotlight",
+      "blocks": [
+        {
+          "type": "highlight",
+          "targets": [
+            { "at": { "path": "src/extension.ts", "match": "this.session.onChange((kind)" }, "note": "subscribe" },
+            { "at": { "path": "src/extension.ts", "symbol": "Controller.activateStep" }, "note": "side effects" }
+          ]
+        },
+        {
+          "type": "narrate",
+          "text": "The session emits two kinds of change. **activate** means the current step changed, so the controller stops speech, clears decorations, resolves anchors, applies the spotlight and starts narration. **render** just re-sends the view model to the panel. An activation counter discards stale work when the learner clicks fast.",
+          "speech": "The session emits two kinds of change. Activate means the current step changed, so the controller stops speech, clears decorations, resolves anchors, applies the spotlight and starts narration. Render just re-sends the view model to the panel. An activation counter throws away stale work when the learner clicks quickly."
+        }
+      ]
+    },
+    {
+      "id": "long-poll",
+      "title": "How the agent hears the learner",
+      "blocks": [
+        {
+          "type": "spotlight",
+          "at": { "path": "src/core/mcpServer.ts", "match": "'wait_for_event',", "endMatch": "return ok({ events" },
+          "note": "long-poll"
+        },
+        {
+          "type": "narrate",
+          "text": "MCP is client-initiated: the server can't push to the agent. So learner actions (answers, submissions, questions) go into an event queue, and the agent long-polls `wait_for_event`. While a poll is pending, the panel shows **Agent listening**, so the learner knows a review will come back.",
+          "speech": "MCP is client initiated, so the server can't push to the agent. Instead, learner actions like answers, submissions and questions go into an event queue, and the agent long-polls the wait for event tool. While a poll is pending, the panel shows agent listening, so the learner knows a review will come back."
+        },
+        {
+          "type": "quiz",
+          "kind": "free",
+          "question": "Why is the MCP server stateless (a fresh server object per HTTP request) even though walkthrough sessions are stateful?",
+          "answer": "All state lives in the shared Session object owned by the extension; the MCP layer is a thin adapter. Statelessness means agent reconnects/restarts never lose anything and there's no MCP session bookkeeping."
+        }
+      ]
+    },
+    {
+      "id": "exercise",
+      "title": "Your turn: a new MCP tool",
+      "blocks": [
+        {
+          "type": "exercise",
+          "prompt": "Add a read-only MCP tool `list_steps` that returns just `[{ index, id, title }]` for the loaded walkthrough (or an error if nothing is loaded). Register it next to `get_walkthrough`, and add it to the expected tool list in the MCP test.",
+          "files": ["src/core/mcpServer.ts", "src/test/mcp.test.ts"],
+          "hints": [
+            "Copy the shape of the `get_walkthrough` registration.",
+            "`s.walkthrough?.steps.map((st, index) => ({ index, id: st.id, title: st.title }))`, wrapped in `guard` so that a missing walkthrough becomes an MCP error."
+          ],
+          "rubric": "Tool is registered with readOnlyHint, uses guard(), errors when nothing is loaded, test list updated and alphabetical.",
+          "solution": "```ts\nserver.registerTool('list_steps', { description: 'List step ids and titles.', inputSchema: {}, annotations: { readOnlyHint: true } },\n  async () => guard(async () => {\n    if (!s.walkthrough) throw new Error('No walkthrough is loaded.');\n    return s.walkthrough.steps.map((st, index) => ({ index, id: st.id, title: st.title }));\n  }));\n```"
+        },
+        {
+          "type": "command",
+          "label": "Run the tests",
+          "command": "npm test"
+        }
+      ]
+    }
+  ]
+}

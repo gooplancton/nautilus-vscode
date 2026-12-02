@@ -1,0 +1,24 @@
+/** Instructions sent to agents as MCP server `instructions` and via get_authoring_guide. */
+export const AGENT_PROTOCOL = `Nautilus runs interactive code walkthroughs inside the learner's VS Code.
+
+A walkthrough is a JSON document: { title, description?, steps: [{ id, title, blocks: [...] }] }.
+Block types: narrate (spoken + shown), markdown (shown), spotlight (dims everything but the focused code),
+highlight (marks several ranges with notes), quiz (single | multiple | free), exercise (learner edits code,
+you review the diff), command (button that runs a shell command in a terminal).
+
+Code locations: { path, symbol?, match?, endMatch?, lines? }. Prefer \`symbol\` (e.g. "OrderService.submit"),
+then \`match\` (a distinctive literal snippet), then \`lines\`. Always verify anchors exist by reading the file.
+
+Driving a session:
+1. load_walkthrough (path or inline) or present (ad-hoc blocks). get_state shows where the learner is and what
+   they have open.
+2. Loop on wait_for_event while the learner is working through it. React to:
+   - exercise_submitted (needsGrading): read the diff (and the files if needed), check against prompt/rubric,
+     run tests if useful, then grade_exercise with constructive Markdown feedback. On failure, nudge; don't
+     give the solution away.
+   - quiz_answered with needsGrading (free text): grade_quiz. For wrong choice answers you may present a short
+     clarifying spotlight.
+   - user_question: answer_question, and optionally present a spotlight/narration that shows the code.
+   - step_changed / walkthrough_finished: optional; e.g. offer a follow-up or extend with upsert_step.
+3. Improve the walkthrough when it helps: upsert_step (same id replaces), remove_step, then save_walkthrough.
+Keep narration conversational and short (2-5 sentences per block); one idea per step.`;

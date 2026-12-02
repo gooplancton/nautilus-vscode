@@ -1,0 +1,638 @@
+import MarkdownIt from 'markdown-it';
+import * as vscode from 'vscode';
+import { McpHost, RunningMcpServer, startMcpServer } from './core/mcpServer';
+import {
+  ExerciseBlock,
+  NormalizedWalkthrough,
+  QuizBlock,
+  WalkthroughValidationError,
+  parseWalkthrough,
+  serializeWalkthrough,
+} from './core/schema';
+import { Session } from './core/session';
+import { ResolvedLocation, resolveLocation, toRelative, toUri, workspaceRoot } from './vscode/anchors';
+import { ExerciseTracker } from './vscode/exercise';
+import { PanelMessage, WalkthroughPanel } from './vscode/panel';
+import { Spotlight } from './vscode/spotlight';
+import { TtsEngine, createTts, readTtsConfig, toSpeech } from './vscode/tts';
+
+const WALKTHROUGH_GLOB = '**/*.walkthrough.json';
+
+interface LocState {
+  label: string;
+  note?: string;
+  warning?: string;
+  error?: string;
+  resolved?: ResolvedLocation;
+}
+
+class Controller implements vscode.Disposable, McpHost {
+  readonly session = new Session();
+  private readonly out = vscode.window.createOutputChannel('Nautilus');
+  private readonly md = new MarkdownIt({ html: false, linkify: true, breaks: false });
+  private readonly spotlight = new Spotlight();
+  private readonly exercises = new ExerciseTracker();
+  private readonly panel: WalkthroughPanel;
+  private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+  private tts: TtsEngine;
+  private mcp?: RunningMcpServer;
+  private mcpError?: string;
+  private terminal?: vscode.Terminal;
+  private disposables: vscode.Disposable[] = [];
+
+  /** Resolved locations of spotlight/highlight blocks of the current step, by block index. */
+  private locs = new Map<number, LocState[]>();
+  private activation = 0;
+  private speaking = false;
+  private lastWalkthrough?: NormalizedWalkthrough;
+  private files: string[] = [];
+
+  constructor(private readonly ctx: vscode.ExtensionContext) {
+    this.tts = createTts(readTtsConfig(), (m) => this.log(m));
+    this.panel = new WalkthroughPanel(ctx.extensionUri, (m) => void this.onPanelMessage(m).catch((e) => this.showError(e)));
+    this.disposables.push(
+      this.out,
+      this.spotlight,
+      this.status,
+      vscode.window.registerWebviewViewProvider(WalkthroughPanel.viewId, this.panel, {
+        webviewOptions: { retainContextWhenHidden: true },
+      }),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('nautilus.tts')) {
+          this.tts.stop();
+          this.tts = createTts(readTtsConfig(), (m) => this.log(m));
+          this.render();
+        }
+        if (e.affectsConfiguration('nautilus.mcp')) {
+          void this.restartMcp();
+        }
+      }),
+      vscode.window.onDidCloseTerminal((t) => {
+        if (t === this.terminal) {
+          this.terminal = undefined;
+        }
+      }),
+    );
+    this.session.onChange((kind) => (kind === 'activate' ? void this.activateStep() : this.render()));
+    this.session.events.onListeningChange(() => this.render());
+    this.status.command = `${WalkthroughPanel.viewId}.focus`;
+    this.registerCommands();
+    void this.refreshFiles();
+    void this.restartMcp();
+  }
+
+  // ------------------------------------------------------------ McpHost
+
+  async loadFromPath(p: string, origin: 'user' | 'agent' = 'agent'): Promise<NormalizedWalkthrough> {
+    const uri = toUri(p);
+    let raw: string;
+    try {
+      raw = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
+    } catch {
+      throw new WalkthroughValidationError(`Cannot read ${p}`);
+    }
+    let json: unknown;
+    try {
+      json = JSON.parse(raw);
+    } catch (e) {
+      throw new WalkthroughValidationError(`${p} is not valid JSON: ${(e as Error).message}`);
+    }
+    const wt = parseWalkthrough(json);
+    this.exercises.reset();
+    this.session.load(wt, { filePath: toRelative(uri), origin });
+    return wt;
+  }
+
+  async listWalkthroughs(): Promise<string[]> {
+    return this.refreshFiles();
+  }
+
+  async save(p?: string): Promise<string> {
+    const wt = this.session.walkthrough;
+    if (!wt) {
+      throw new WalkthroughValidationError('No walkthrough is loaded.');
+    }
+    const target = p ?? this.session.filePath;
+    if (!target) {
+      throw new WalkthroughValidationError('This walkthrough has no file yet; pass a path such as "walkthroughs/intro.walkthrough.json".');
+    }
+    const uri = toUri(target);
+    await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(uri, '..'));
+    const json = JSON.stringify(serializeWalkthrough(wt), null, 2) + '\n';
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(json, 'utf8'));
+    this.session.filePath = toRelative(uri);
+    void this.refreshFiles();
+    return this.session.filePath;
+  }
+
+  editorContext(): unknown {
+    const e = vscode.window.activeTextEditor;
+    if (!e) {
+      return { activeFile: null };
+    }
+    const sel = e.selection;
+    const selected = e.document.getText(sel);
+    return {
+      activeFile: toRelative(e.document.uri),
+      languageId: e.document.languageId,
+      visibleLines: e.visibleRanges.map((r) => [r.start.line + 1, r.end.line + 1]),
+      selection: sel.isEmpty
+        ? { cursorLine: sel.active.line + 1 }
+        : { lines: [sel.start.line + 1, sel.end.line + 1], text: selected.length > 4000 ? `${selected.slice(0, 4000)}…` : selected },
+      dirty: e.document.isDirty,
+    };
+  }
+
+  log(message: string): void {
+    this.out.appendLine(`[${new Date().toLocaleTimeString()}] ${message}`);
+  }
+
+  // ---------------------------------------------------------- MCP server
+
+  private async restartMcp(): Promise<void> {
+    await this.mcp?.close();
+    this.mcp = undefined;
+    this.mcpError = undefined;
+    const cfg = vscode.workspace.getConfiguration('nautilus.mcp');
+    if (!cfg.get('enabled', true)) {
+      this.render();
+      return;
+    }
+    const port = cfg.get('port', 7337);
+    try {
+      this.mcp = await startMcpServer(this, { port, token: cfg.get<string>('token') || undefined });
+      this.log(`MCP server listening on ${this.mcp.url}`);
+    } catch (e) {
+      const err = e as NodeJS.ErrnoException;
+      this.mcpError = err.code === 'EADDRINUSE' ? `port ${port} is already in use` : String(err.message ?? err);
+      this.log(`MCP server failed to start: ${this.mcpError}`);
+      const pick = await vscode.window.showWarningMessage(
+        `Nautilus MCP server could not start (${this.mcpError}). Another VS Code window may be using it. Set a different "nautilus.mcp.port" for this workspace.`,
+        'Open Settings',
+      );
+      if (pick) {
+        void vscode.commands.executeCommand('workbench.action.openWorkspaceSettings', 'nautilus.mcp.port');
+      }
+    }
+    this.render();
+  }
+
+  // --------------------------------------------------------- step runtime
+
+  private async activateStep(): Promise<void> {
+    const token = ++this.activation;
+    this.tts.stop();
+    this.speaking = false;
+    this.spotlight.clear();
+    this.locs.clear();
+
+    const wt = this.session.walkthrough;
+    void vscode.commands.executeCommand('setContext', 'nautilus.active', !!wt);
+    if (wt !== this.lastWalkthrough) {
+      this.lastWalkthrough = wt;
+      if (wt) {
+        this.panel.reveal();
+      }
+    }
+    const step = this.session.currentStep;
+    if (!wt || !step) {
+      this.render();
+      return;
+    }
+
+    let reveal: ResolvedLocation | undefined;
+    for (const [i, block] of step.blocks.entries()) {
+      if (block.type === 'spotlight') {
+        const targets = Array.isArray(block.at) ? block.at : [block.at];
+        const states = await Promise.all(targets.map((t, ti) => this.resolve(t, ti === 0 ? block.note : undefined)));
+        const ok = states.flatMap((s) => (s.resolved ? [s.resolved] : []));
+        this.spotlight.spotlight(ok, block.dim ?? 0.3, block.note);
+        reveal ??= ok[0];
+        this.locs.set(i, states);
+      } else if (block.type === 'highlight') {
+        const states = await Promise.all(block.targets.map((t) => this.resolve(t.at, t.note)));
+        this.spotlight.highlight(states.flatMap((s) => (s.resolved ? [{ loc: s.resolved, note: s.note }] : [])));
+        if (block.reveal !== false) {
+          reveal ??= states.find((s) => s.resolved)?.resolved;
+        }
+        this.locs.set(i, states);
+      } else if (block.type === 'exercise') {
+        await this.exercises.snapshot(`${step.id}/${i}`, block.files);
+      }
+      if (token !== this.activation) {
+        return; // user moved on meanwhile
+      }
+    }
+    if (reveal) {
+      await this.spotlight.reveal(reveal);
+    }
+    if (token !== this.activation) {
+      return;
+    }
+    this.render();
+    if (vscode.workspace.getConfiguration('nautilus.tts').get('autoplay', true)) {
+      void this.speak();
+    }
+  }
+
+  private async resolve(loc: Parameters<typeof resolveLocation>[0], note?: string): Promise<LocState> {
+    const base = describeLoc(loc);
+    try {
+      const r = await resolveLocation(loc);
+      const label = `${loc.path}:${r.range.start.line + 1}${r.range.end.line > r.range.start.line ? `-${r.range.end.line + 1}` : ''}`;
+      if (r.warning) {
+        this.log(`${base}: ${r.warning}`);
+      }
+      return { label, note, warning: r.warning, resolved: r };
+    } catch (e) {
+      this.log(`${base}: ${(e as Error).message}`);
+      return { label: base, note, error: (e as Error).message };
+    }
+  }
+
+  private async speak(blockIndex?: number): Promise<void> {
+    const step = this.session.currentStep;
+    if (!step) {
+      return;
+    }
+    const text = step.blocks
+      .map((b, i) => (b.type === 'narrate' && (blockIndex === undefined || i === blockIndex) ? b.speech ?? toSpeech(b.text) : ''))
+      .filter(Boolean)
+      .join('\n\n');
+    if (!text) {
+      return;
+    }
+    const token = this.activation;
+    this.speaking = true;
+    this.render();
+    await this.tts.speak(text);
+    if (token === this.activation) {
+      this.speaking = false;
+      this.render();
+    }
+  }
+
+  private stopSpeaking(): void {
+    this.tts.stop();
+    this.speaking = false;
+    this.render();
+  }
+
+  // ---------------------------------------------------------------- view
+
+  private render(): void {
+    const s = this.session;
+    const wt = s.walkthrough;
+    const step = s.currentStep;
+    this.updateStatus();
+    const base = {
+      mcp: this.mcp?.url,
+      mcpError: this.mcpError,
+      agentListening: s.events.agentListening,
+      tts: this.tts.name,
+      files: this.files,
+    };
+    if (!wt) {
+      this.panel.render({ ...base, loaded: false });
+      return;
+    }
+    const r = (text: string | undefined) => (text ? this.md.render(text) : undefined);
+    const ri = (text: string) => this.md.renderInline(text);
+    this.panel.render({
+      ...base,
+      loaded: true,
+      title: wt.title,
+      description: r(wt.description),
+      file: s.filePath,
+      index: s.index,
+      count: wt.steps.length,
+      isLast: s.index >= wt.steps.length - 1,
+      steps: wt.steps.map((st) => ({ title: st.title, complete: s.isStepComplete(st), ephemeral: st.ephemeral })),
+      stepComplete: step ? s.isStepComplete(step) : true,
+      hasNarration: !!step?.blocks.some((b) => b.type === 'narrate') && this.tts.name !== 'off',
+      speaking: this.speaking,
+      questions: s.questions
+        .filter((q) => !step || q.stepId === step.id)
+        .map((q) => ({ id: q.id, text: q.text, answerHtml: r(q.answer) })),
+      step: step && {
+        id: step.id,
+        title: step.title,
+        ephemeral: step.ephemeral,
+        blocks: step.blocks.map((b, index) => {
+          switch (b.type) {
+            case 'narrate':
+            case 'markdown':
+              return { type: b.type, index, html: r(b.text) };
+            case 'spotlight':
+            case 'highlight':
+              return { type: b.type, index, targets: this.locs.get(index) ?? [] };
+            case 'quiz': {
+              const p = s.quizProgress(step.id, index);
+              return {
+                type: 'quiz',
+                index,
+                kind: b.kind ?? 'single',
+                questionHtml: r(b.question),
+                options: (b.options ?? []).map((o) => ({
+                  html: ri(o.text),
+                  explainHtml: p ? r(o.explain) : undefined,
+                  correct: p ? !!o.correct : undefined, // don't leak answers before answering
+                })),
+                answerHtml: p?.status === 'graded' ? r(b.answer) : undefined,
+                progress: p && { ...p, feedbackHtml: r(p.feedback) },
+              };
+            }
+            case 'exercise': {
+              const p = s.exerciseProgress(step.id, index);
+              return {
+                type: 'exercise',
+                index,
+                promptHtml: r(b.prompt),
+                files: b.files ?? [],
+                grading: b.grading ?? 'agent',
+                hintsHtml: (b.hints ?? []).slice(0, p.hintsShown).map((h) => r(h)),
+                hasMoreHints: p.hintsShown < (b.hints ?? []).length,
+                canRevealSolution: !!b.solution && !p.solutionShown && (p.attempts > 0 || p.hintsShown >= (b.hints ?? []).length),
+                solutionHtml: p.solutionShown ? r(b.solution) : undefined,
+                progress: { ...p, feedbackHtml: r(p.feedback) },
+              };
+            }
+            case 'command':
+              return { type: 'command', index, label: b.label, command: b.command };
+          }
+        }),
+      },
+    });
+  }
+
+  private updateStatus(): void {
+    const wt = this.session.walkthrough;
+    const listening = this.session.events.agentListening ? ' $(radio-tower)' : '';
+    this.status.text = wt ? `$(mortar-board) ${this.session.index + 1}/${wt.steps.length}${listening}` : `$(mortar-board)${listening}`;
+    this.status.tooltip = [
+      wt ? `Nautilus: ${wt.title}` : 'Nautilus walkthroughs',
+      this.mcp ? `MCP: ${this.mcp.url}` : `MCP: ${this.mcpError ?? 'disabled'}`,
+      this.session.events.agentListening ? 'Agent is listening' : 'Agent not listening',
+      `TTS: ${this.tts.name}`,
+    ].join('\n');
+    this.status.show();
+  }
+
+  // ------------------------------------------------------------ messages
+
+  private async onPanelMessage(m: PanelMessage): Promise<void> {
+    const s = this.session;
+    const step = s.currentStep;
+    switch (m.kind) {
+      case 'ready':
+        this.render();
+        return;
+      case 'nav':
+        if (s.walkthrough?.steps.length) {
+          const finishing = m.target === 'next' && s.index === s.walkthrough.steps.length - 1;
+          s.goto(m.target, 'user');
+          if (finishing) {
+            void vscode.window.showInformationMessage(`🎉 You finished "${s.walkthrough.title}".`);
+          }
+        }
+        return;
+      case 'open':
+        return m.path ? void (await this.loadFromPath(m.path, 'user')) : this.pickAndOpen();
+      case 'close':
+        this.tts.stop();
+        s.close();
+        return;
+      case 'reveal': {
+        const loc = this.locs.get(m.block)?.[m.target]?.resolved;
+        if (loc) {
+          await this.spotlight.reveal(loc, false);
+        }
+        return;
+      }
+      case 'speak':
+        return this.speak(m.block);
+      case 'stopSpeaking':
+        return this.stopSpeaking();
+      case 'quiz':
+        if (step) {
+          s.answerQuiz(step.id, m.block, { selected: m.selected, text: m.text });
+        }
+        return;
+      case 'submitExercise': {
+        if (!step) {
+          return;
+        }
+        const block = step.blocks[m.block] as ExerciseBlock;
+        const diff = await this.exercises.diff(`${step.id}/${m.block}`, block.files);
+        s.submitExercise(step.id, m.block, diff, m.note);
+        return;
+      }
+      case 'hint':
+        return step && s.revealHint(step.id, m.block);
+      case 'solution':
+        return step && s.revealSolution(step.id, m.block);
+      case 'runCommand': {
+        const b = step?.blocks[m.block];
+        if (b?.type === 'command') {
+          this.runInTerminal(b.command, b.cwd);
+        }
+        return;
+      }
+      case 'ask':
+        s.ask(m.text);
+        return;
+      case 'copyAgentPrompt':
+        await vscode.env.clipboard.writeText(this.agentPrompt(m.block));
+        void vscode.window.showInformationMessage('Prompt copied. Paste it into your agent.');
+        return;
+      case 'link':
+        return this.openLink(m.href);
+    }
+  }
+
+  private agentPrompt(block?: number): string {
+    const step = this.session.currentStep;
+    if (block !== undefined && step) {
+      const b = step.blocks[block] as QuizBlock | ExerciseBlock;
+      const what = b.type === 'exercise' ? 'exercise' : 'quiz answer';
+      return `I submitted the ${what} on step "${step.title}" of my Nautilus walkthrough. Use the nautilus MCP tools: call wait_for_event with timeoutSeconds 0 to get my submission, review it, and grade it (grade_exercise / grade_quiz). Then keep looping on wait_for_event while I continue the walkthrough.`;
+    }
+    return 'Tutor me through my Nautilus walkthrough: call the nautilus get_state tool, then loop on wait_for_event and react to my answers, exercise submissions and questions (see the nautilus protocol in get_authoring_guide).';
+  }
+
+  private runInTerminal(command: string, cwd?: string): void {
+    const root = workspaceRoot();
+    if (!this.terminal || this.terminal.exitStatus) {
+      this.terminal = vscode.window.createTerminal({ name: 'Nautilus', cwd: root });
+    }
+    this.terminal.show(true);
+    const prefix = cwd ? `cd ${JSON.stringify(cwd)} && ` : '';
+    this.terminal.sendText(prefix + command);
+  }
+
+  private async openLink(href: string): Promise<void> {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
+      await vscode.env.openExternal(vscode.Uri.parse(href));
+      return;
+    }
+    const [file, frag] = href.split('#');
+    if (!file) {
+      return;
+    }
+    const m = /^L(\d+)(?:-L?(\d+))?$/.exec(frag ?? '');
+    const r = await resolveLocation({ path: decodeURIComponent(file), lines: m ? [Number(m[1]), Number(m[2] ?? m[1])] : undefined });
+    if (m) {
+      await this.spotlight.reveal(r, false);
+    } else {
+      await vscode.window.showTextDocument(r.uri, { preview: false, viewColumn: vscode.ViewColumn.One });
+    }
+  }
+
+  // ------------------------------------------------------------ commands
+
+  private registerCommands(): void {
+    const reg = (id: string, fn: (...args: any[]) => unknown) =>
+      this.disposables.push(
+        vscode.commands.registerCommand(id, async (...args) => {
+          try {
+            await fn(...args);
+          } catch (e) {
+            this.showError(e);
+          }
+        }),
+      );
+
+    reg('nautilus.open', async (uri?: vscode.Uri) => (uri ? this.loadFromPath(uri.fsPath, 'user') : this.pickAndOpen()));
+    reg('nautilus.next', () => this.session.walkthrough && this.onPanelMessage({ kind: 'nav', target: 'next' }));
+    reg('nautilus.prev', () => this.session.walkthrough && this.onPanelMessage({ kind: 'nav', target: 'prev' }));
+    reg('nautilus.close', () => this.onPanelMessage({ kind: 'close' }));
+    reg('nautilus.replayNarration', () => this.speak());
+    reg('nautilus.stopNarration', () => this.stopSpeaking());
+    reg('nautilus.askAboutSelection', async () => {
+      const e = vscode.window.activeTextEditor;
+      const where = e && !e.selection.isEmpty ? ` (about ${toRelative(e.document.uri)}:${e.selection.start.line + 1}-${e.selection.end.line + 1})` : '';
+      const text = await vscode.window.showInputBox({ prompt: `Ask your agent${where}` });
+      if (text) {
+        this.session.ensureLive();
+        this.session.ask(text + where);
+        this.panel.reveal();
+      }
+    });
+    reg('nautilus.copyTutorPrompt', async () => {
+      await vscode.env.clipboard.writeText(this.agentPrompt());
+      void vscode.window.showInformationMessage('Tutor prompt copied. Paste it into your agent.');
+    });
+    reg('nautilus.copyMcpConfig', () => this.copyMcpConfig());
+    reg('nautilus.installSkill', () => this.installSkill());
+    reg('nautilus.restartMcp', () => this.restartMcp());
+    reg('nautilus.showLog', () => this.out.show());
+  }
+
+  private async pickAndOpen(): Promise<void> {
+    const files = await this.refreshFiles();
+    const browse = '$(folder-opened) Browse…';
+    const pick = await vscode.window.showQuickPick([...files, browse], { placeHolder: 'Open a walkthrough' });
+    if (!pick) {
+      return;
+    }
+    if (pick === browse) {
+      const uris = await vscode.window.showOpenDialog({ filters: { Walkthrough: ['json'] }, canSelectMany: false, defaultUri: workspaceRoot() });
+      if (uris?.[0]) {
+        await this.loadFromPath(uris[0].fsPath, 'user');
+      }
+      return;
+    }
+    await this.loadFromPath(pick, 'user');
+  }
+
+  private async refreshFiles(): Promise<string[]> {
+    const uris = await vscode.workspace.findFiles(WALKTHROUGH_GLOB, '**/node_modules/**', 500);
+    this.files = uris.map(toRelative).sort();
+    this.render();
+    return this.files;
+  }
+
+  private async copyMcpConfig(): Promise<void> {
+    const url = this.mcp?.url ?? `http://127.0.0.1:${vscode.workspace.getConfiguration('nautilus.mcp').get('port', 7337)}/mcp`;
+    const token = vscode.workspace.getConfiguration('nautilus.mcp').get<string>('token');
+    const headerFlag = token ? ` --header "Authorization=Bearer ${token}"` : '';
+    const json = {
+      $schema: 'https://opencode.ai/config.json',
+      mcp: { servers: { nautilus: { type: 'remote', url, oauth: false, ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}) } } },
+    };
+    const options = [
+      { label: 'opencode: CLI command', value: `opencode mcp add nautilus --url ${url}${headerFlag}` },
+      { label: 'opencode: opencode.json snippet', value: JSON.stringify(json, null, 2) },
+      { label: 'Claude Code: CLI command', value: `claude mcp add --transport http nautilus ${url}${token ? ` --header "Authorization: Bearer ${token}"` : ''}` },
+      { label: 'Generic: URL only', value: url },
+    ];
+    const pick = await vscode.window.showQuickPick(options.map((o) => ({ label: o.label, detail: o.value.split('\n')[0], value: o.value })), {
+      placeHolder: 'Copy MCP configuration for your agent',
+    });
+    if (pick) {
+      await vscode.env.clipboard.writeText(pick.value);
+      void vscode.window.showInformationMessage(`Copied: ${pick.label}`);
+    }
+  }
+
+  private async installSkill(): Promise<void> {
+    const root = workspaceRoot();
+    if (!root) {
+      throw new Error('Open a folder first.');
+    }
+    const pick = await vscode.window.showQuickPick(
+      [
+        { label: '.opencode/skills', description: 'opencode (project)' },
+        { label: '.claude/skills', description: 'Claude Code, also read by opencode' },
+        { label: '.agents/skills', description: 'generic, also read by opencode' },
+      ],
+      { placeHolder: 'Where should the Nautilus authoring skill be installed?' },
+    );
+    if (!pick) {
+      return;
+    }
+    const src = vscode.Uri.joinPath(this.ctx.extensionUri, 'skills', 'nautilus-walkthrough', 'SKILL.md');
+    const dest = vscode.Uri.joinPath(root, pick.label, 'nautilus-walkthrough', 'SKILL.md');
+    await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(dest, '..'));
+    await vscode.workspace.fs.copy(src, dest, { overwrite: true });
+    const open = await vscode.window.showInformationMessage(`Installed the skill to ${toRelative(dest)}.`, 'Open');
+    if (open) {
+      await vscode.window.showTextDocument(dest);
+    }
+  }
+
+  private showError(e: unknown): void {
+    const msg = e instanceof Error ? e.message : String(e);
+    this.log(`Error: ${msg}`);
+    void vscode.window.showErrorMessage(`Nautilus: ${msg}`);
+  }
+
+  dispose(): void {
+    this.tts.stop();
+    void this.mcp?.close();
+    this.disposables.forEach((d) => d.dispose());
+  }
+}
+
+function describeLoc(loc: { path: string; symbol?: string; match?: string; lines?: [number, number] }): string {
+  if (loc.symbol) {
+    return `${loc.path} › ${loc.symbol}`;
+  }
+  if (loc.lines) {
+    return `${loc.path}:${loc.lines[0]}-${loc.lines[1]}`;
+  }
+  return loc.path;
+}
+
+let controller: Controller | undefined;
+
+export function activate(ctx: vscode.ExtensionContext): { session: Session } {
+  controller = new Controller(ctx);
+  ctx.subscriptions.push(controller);
+  return { session: controller.session };
+}
+
+export function deactivate(): void {
+  controller?.dispose();
+  controller = undefined;
+}
