@@ -177,6 +177,7 @@ export function formatEvent(
         `Who writes each step (the learner may have changed this):\n${ev.steps.map((st) => `- ${st.id} "${st.title}": ${authorLabel(st.author)}`).join('\n')}`,
         ev.comment ? `Learner's note: ${ev.comment}` : '',
         first ? `Start with ${tool('begin_step')} for "${first.id}". ${STEP_PROTOCOL}` : '',
+        'Follow the nautilus-guided-task skill (Part B). If you cannot edit files (a read-only planning agent), tell the user in one line to switch to the build agent and say "continue the guided task", then stop.',
       ]
         .filter(Boolean)
         .join('\n\n');

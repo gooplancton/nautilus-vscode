@@ -32,6 +32,10 @@ Driving a session:
      when ready and Next brings them back to where they were. Use present only for a quick "look here".
    - walkthrough_finished: congratulate briefly, mention weak spots, offer a follow-up.
    Your feedback belongs in the tools (it shows in the learner's VS Code panel); keep chat replies short.
+Guided tasks (writing new code with the learner, step by step): see the nautilus-guided-task skill. In short:
+propose_plan → wait for approval → for each step: begin_step → write the code (unless the learner writes it) →
+present_change → wait for approve / changes / revert / their submission (review_step) → … → finish_task.
+
 4. Improve the walkthrough when it helps: upsert_step (same id replaces; the learner sees a notice), remove_step,
    manage_detour (keep a good detour for future learners, drop a useless one), then save_walkthrough.
 Keep narration conversational and short (2-5 sentences per block); one idea per step.`;

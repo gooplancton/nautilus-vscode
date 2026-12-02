@@ -240,3 +240,61 @@ nav button { white-space: nowrap; }
   padding: 1px 2px;
 }
 .tts-status { margin-top: -4px; }
+
+/* ---- guided tasks ---- */
+.task-tag {
+  font-size: 0.7em; text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600;
+  padding: 1px 6px; margin-right: 6px; border-radius: 8px; vertical-align: middle;
+  background: var(--vscode-charts-green, #89d185); color: var(--vscode-editor-background, #1e1e1e);
+}
+.pip.st-awaiting_review, .pip.st-your_turn { background: var(--vscode-charts-yellow, #cca700); opacity: 0.9; }
+.pip.st-agent_working, .pip.st-agent_reviewing { background: var(--vscode-charts-yellow, #cca700); opacity: 0.45; animation: pulse 1s ease-in-out infinite alternate; }
+.decision .options, .task-plan .options { gap: 6px; }
+button.choice {
+  display: block; width: 100%; text-align: left; padding: 6px 10px;
+  color: var(--vscode-foreground); background: var(--vscode-editorWidget-background, #252526);
+  border: 1px solid var(--vscode-editorWidget-border, #454545); border-radius: 4px;
+}
+button.choice:hover:not(:disabled) { border-color: var(--vscode-focusBorder); background: var(--vscode-list-hoverBackground) !important; }
+button.choice.chosen { border-color: var(--vscode-focusBorder); box-shadow: inset 3px 0 0 var(--vscode-focusBorder); }
+button.choice:disabled { opacity: 0.7; }
+.choice-label { font-weight: 600; }
+.choice-detail { color: var(--vscode-descriptionForeground); font-size: 0.92em; margin-top: 2px; }
+.rec {
+  font-size: 0.72em; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; margin-left: 8px; padding: 0 6px; border-radius: 8px;
+  background: color-mix(in srgb, var(--vscode-focusBorder) 25%, transparent); color: var(--vscode-foreground); vertical-align: middle;
+}
+.plan-steps { padding-left: 20px; margin: 6px 0 10px; }
+.plan-step { margin: 8px 0; }
+.plan-step .row { align-items: baseline; }
+.plan-step-title { font-weight: 600; color: var(--vscode-foreground) !important; }
+.plan-summary { color: var(--vscode-descriptionForeground); font-size: 0.92em; }
+.author-chip {
+  font-size: 0.78em; white-space: nowrap; padding: 1px 8px; border-radius: 10px;
+  color: var(--vscode-foreground); background: var(--vscode-badge-background, #4d4d4d);
+}
+button.author-chip { cursor: pointer; border: 1px dashed var(--vscode-descriptionForeground); }
+button.author-chip:hover { background: var(--vscode-list-hoverBackground) !important; }
+.author-chip.a-you { background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 35%, transparent); }
+.author-chip.a-pair { background: color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 35%, transparent); }
+.task-banner { padding: 8px 10px; border-radius: 4px; background: var(--vscode-editorWidget-background, #252526); border-left: 3px solid var(--vscode-descriptionForeground); }
+.task-banner.st-awaiting_review, .task-banner.st-your_turn { border-left-color: var(--vscode-charts-yellow, #cca700); }
+.task-banner.st-done { border-left-color: var(--vscode-testing-iconPassed, #73c991); }
+.task-banner.st-agent_working, .task-banner.st-agent_reviewing { border-left-color: var(--vscode-focusBorder); }
+.changes { margin: 10px 0; }
+button.change-file {
+  display: flex; justify-content: space-between; gap: 8px; width: 100%; text-align: left; padding: 3px 8px; margin: 2px 0;
+  color: var(--vscode-foreground); background: var(--vscode-textCodeBlock-background); border-radius: 3px;
+  font-family: var(--vscode-editor-font-family); font-size: 0.9em;
+}
+button.change-file:hover { background: var(--vscode-list-hoverBackground) !important; }
+.change-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.change-stat { white-space: nowrap; }
+.plus { color: var(--vscode-gitDecoration-addedResourceForeground, #81b88b); }
+.minus { color: var(--vscode-gitDecoration-deletedResourceForeground, #c74e39); }
+.thread { margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.comment { padding: 4px 8px; border-radius: 4px; background: var(--vscode-textBlockQuote-background); }
+.comment.from-agent { border-left: 2px solid var(--vscode-focusBorder); }
+.comment.from-you { border-left: 2px solid var(--vscode-charts-yellow, #cca700); }
+button.danger:hover { color: var(--vscode-errorForeground) !important; }
+.pr pre { white-space: pre-wrap; max-height: 260px; overflow: auto; }

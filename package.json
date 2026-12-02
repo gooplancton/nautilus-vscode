@@ -2,7 +2,7 @@
   "name": "nautilus-walkthroughs",
   "displayName": "Nautilus \u2014 Interactive Code Walkthroughs",
   "description": "Agent-authored, interactive walkthroughs of your codebase: spotlight, narration, quizzes and exercises. Agents can drive and edit them live over MCP.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "nautilus",
   "repository": {
     "type": "git",
@@ -112,7 +112,7 @@
       },
       {
         "command": "nautilus.installSkill",
-        "title": "Install Authoring Skill into Workspace",
+        "title": "Install Agent Skills into Workspace",
         "category": "Nautilus"
       },
       {

@@ -17,6 +17,67 @@
       "description": "What the learner will understand by the end (Markdown).",
       "type": "string"
     },
+    "task": {
+      "description": "Present on guided-task walkthroughs (writing new code step by step).",
+      "type": "object",
+      "properties": {
+        "brief": {
+          "type": "string",
+          "description": "The task, as given (Markdown)."
+        },
+        "acceptance": {
+          "description": "What \"done\" means.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "planning",
+            "building",
+            "done"
+          ]
+        },
+        "baseline": {
+          "type": "string"
+        },
+        "decisions": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "question": {
+                "type": "string"
+              },
+              "choice": {
+                "type": "string"
+              },
+              "comment": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "question",
+              "choice"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "prDescription": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "brief",
+        "phase"
+      ],
+      "additionalProperties": false
+    },
     "steps": {
       "type": "array",
       "items": {
@@ -445,6 +506,61 @@
                   ],
                   "additionalProperties": false,
                   "description": "A button that runs a shell command in the integrated terminal (always user-initiated)."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "decision"
+                    },
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.-]+$",
+                      "description": "Stable id, used to report the choice."
+                    },
+                    "question": {
+                      "type": "string",
+                      "description": "The decision to make, e.g. \"Where should the retry policy live?\" (Markdown)."
+                    },
+                    "options": {
+                      "minItems": 2,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string",
+                            "description": "Short option name."
+                          },
+                          "detail": {
+                            "description": "Trade-offs of this option (Markdown).",
+                            "type": "string"
+                          },
+                          "recommended": {
+                            "description": "The agent's recommendation.",
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "label"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "allowOther": {
+                      "description": "Let the learner describe another option. Default true.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "id",
+                    "question",
+                    "options"
+                  ],
+                  "additionalProperties": false,
+                  "description": "A choice for the learner (approach, naming, trade-off). The answer is sent to the agent."
                 }
               ]
             },
@@ -478,6 +594,146 @@
               "from"
             ],
             "additionalProperties": false
+          },
+          "task": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "plan",
+                  "build",
+                  "wrapup"
+                ]
+              },
+              "author": {
+                "description": "Who writes this step: agent (you review), you (the learner writes), pair (agent skeleton, learner fills in).",
+                "type": "string",
+                "enum": [
+                  "agent",
+                  "you",
+                  "pair"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "planned",
+                  "agent_working",
+                  "awaiting_review",
+                  "your_turn",
+                  "agent_reviewing",
+                  "done"
+                ]
+              },
+              "summary": {
+                "description": "What this step changes and why (Markdown).",
+                "type": "string"
+              },
+              "files": {
+                "description": "Files this step is expected to touch.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "checkpoint": {
+                "type": "string"
+              },
+              "change": {
+                "type": "object",
+                "properties": {
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "added",
+                            "modified",
+                            "deleted"
+                          ]
+                        },
+                        "added": {
+                          "type": "number"
+                        },
+                        "removed": {
+                          "type": "number"
+                        },
+                        "addedRanges": {
+                          "type": "array",
+                          "items": {
+                            "type": "array",
+                            "items": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "number"
+                              }
+                            ],
+                            "additionalItems": false,
+                            "minItems": 2,
+                            "maxItems": 2
+                          }
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "status",
+                        "added",
+                        "removed"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "files",
+                  "from"
+                ],
+                "additionalProperties": false
+              },
+              "thread": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "from": {
+                      "type": "string",
+                      "enum": [
+                        "you",
+                        "agent"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "text"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "role"
+            ],
+            "additionalProperties": false,
+            "description": "Guided-task metadata of a step."
           }
         },
         "required": [

@@ -49,6 +49,8 @@ export interface TaskHost {
   checkpoint(label: string): Promise<string>;
   /** Changes since a checkpoint, until now. */
   diff(from: string): Promise<{ files: ChangedFile[]; patch: string }>;
+  /** Changes between two checkpoints. */
+  diffBetween(from: string, to: string): Promise<{ files: ChangedFile[]; patch: string }>;
   /** Save the task walkthrough (choosing a file for a new task); returns the path. */
   saveTask(): Promise<string | undefined>;
 }
@@ -334,7 +336,7 @@ export function defineTools(host: McpHost): ToolDef[] {
       },
       run: async ({ stepId, approved, feedback }) => {
         requireTaskHost(host);
-        s.task.reviewStep(stepId, approved, feedback);
+        s.task.reviewStep(stepId, approved, feedback, approved ? await finalChange(host, stepId) : undefined);
         await host.task!.saveTask();
         const next = s.task.nextPlanned();
         return {
@@ -431,6 +433,17 @@ export function defineTools(host: McpHost): ToolDef[] {
       },
     },
   ];
+}
+
+/** Exact change of a finished step: its checkpoint → a new end checkpoint. */
+export async function finalChange(host: McpHost, stepId: string): Promise<{ from: string; to: string; files: ChangedFile[] } | undefined> {
+  const from = host.session.walkthrough?.steps.find((x) => x.id === stepId)?.task?.checkpoint;
+  if (!from || !host.task) {
+    return undefined;
+  }
+  const to = await host.task.checkpoint(`${stepId}-end-${Date.now()}`);
+  const d = await host.task.diffBetween(from, to);
+  return { from, to, files: d.files };
 }
 
 function requireTaskHost(host: McpHost): void {

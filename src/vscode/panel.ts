@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 /** Messages from the webview. */
 export type PanelMessage =
   | { kind: 'ready' }
-  | { kind: 'nav'; target: 'next' | 'prev' | number }
+  | { kind: 'nav'; target: 'next' | 'prev' | number | string }
   | { kind: 'open'; path?: string }
   | { kind: 'reveal'; block: number; target: number }
   | { kind: 'speak'; block?: number }
@@ -23,6 +23,16 @@ export type PanelMessage =
   | { kind: 'linkSession' }
   | { kind: 'retryOpencode' }
   | { kind: 'link'; href: string }
+  | { kind: 'setAuthor'; stepId: string; author: import('../core/schema').TaskAuthor }
+  | { kind: 'decide'; decisionId: string; choice: string; comment?: string }
+  | { kind: 'approvePlan'; comment?: string }
+  | { kind: 'requestPlanChanges'; comment: string }
+  | { kind: 'approveStep' }
+  | { kind: 'requestChanges'; comment: string }
+  | { kind: 'submitStep'; note?: string }
+  | { kind: 'revertStep'; comment?: string }
+  | { kind: 'openDiff'; stepId: string; path: string }
+  | { kind: 'copyPr' }
   | { kind: 'close' };
 
 export class WalkthroughPanel implements vscode.WebviewViewProvider {

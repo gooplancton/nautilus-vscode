@@ -34,7 +34,7 @@ For development, open this folder in VS Code and press **F5** ("Run Nautilus").
 
 ### 2. Give your agent the skill
 
-Run **Nautilus: Install Authoring Skill into Workspace** in the target repo and pick `.opencode/skills` (opencode also reads `.claude/skills` and `.agents/skills`). Or copy [`skills/nautilus-walkthrough/SKILL.md`](skills/nautilus-walkthrough/SKILL.md) to `~/.config/opencode/skills/nautilus-walkthrough/SKILL.md` to get it in every project.
+Run **Nautilus: Install Agent Skills into Workspace** in the target repo, pick `.opencode/skills`, and choose the skills: `nautilus-walkthrough` (learning walkthroughs and tutoring) and `nautilus-guided-task` (guided tasks, read by your planning agent) (opencode also reads `.claude/skills` and `.agents/skills`). Or copy [`skills/nautilus-walkthrough/SKILL.md`](skills/nautilus-walkthrough/SKILL.md) to `~/.config/opencode/skills/nautilus-walkthrough/SKILL.md` to get it in every project.
 
 Then ask: *"Make me a walkthrough of how a request flows through the API layer."*
 
@@ -99,6 +99,38 @@ A walkthrough is tied to an **opencode session**, and the two drive each other:
 
 Settings: `nautilus.opencode.enabled`, `nautilus.opencode.url` (empty = auto-discover the shared service; for a custom server, store its password with **Nautilus: Set opencode Server Password**), `nautilus.opencode.notify`.
 
+## Guided tasks: writing new code as a walkthrough
+
+For small tasks, the same machinery works in the other direction: instead of learning code that exists, you **build new code step by step and understand every change before it lands**.
+
+```
+Plan ──approve──▶ step 1 ──▶ step 2 ──▶ … ──▶ Wrap-up
+       (decisions,    each step: written by the agent (you review),
+        authors)      by you (the agent reviews), or both (pair)
+```
+
+1. **Plan.** Your planning agent in opencode turns its plan into a task with `nautilus_propose_plan`, following the **`nautilus-guided-task`** skill. The panel shows:
+   - the brief and acceptance criteria;
+   - the places that will change, highlighted in the editor;
+   - **decisions** for you to make (options with trade-offs, the agent's recommendation marked);
+   - the step list, with **who writes each step**. Click a step's chip to flip it between 🤖 agent writes, ✍ you write, and 🤝 pair.
+
+   **Approve plan & start**, or **Request changes** with a comment.
+2. **Build, one step at a time.** The agent calls `begin_step`, which takes a git checkpoint and brings you to the step. Then:
+   - **Agent steps:** the agent writes the code and calls `present_change`. The step shows the change (the new lines highlighted in the editor, the changed files with **Open diff**) plus narration of what changed and why. You **Approve ✓**, **Request changes** (your comment goes to the agent, which revises the same step), or **Revert step** (its files go back to how they were before it, after a confirmation listing them).
+   - **Your steps:** the agent spotlights where the code goes and gives hints. You write it ("your changes so far" updates on save) and **Submit for review**. The agent reviews it in the step's comment thread and approves or sends it back.
+   - **Pair steps:** the agent writes a skeleton with `TODO`s, and you complete it.
+
+   The next step only starts after you approve. A notification tells you when a step is ready for you.
+3. **Wrap-up.** Everything the task changed, a narrated summary, optionally a quick check on the new code, and a **PR description** to copy.
+
+Details:
+- **Git checkpoints** are snapshots of the working tree, untracked files included, stored under `refs/nautilus/…`. They use a temporary copy of the index, so **your index, branch and history are never touched**. Nautilus never commits or pushes. Approved steps record their exact change, so "Open diff" on an old step shows only that step.
+- The task is saved to `walkthroughs/tasks/<slug>.walkthrough.json` as it progresses, so it survives a reload.
+- Decisions, questions and detours work inside tasks as everywhere else.
+- **Who drives:** a read-only planning agent can propose the plan. After you approve, building needs an agent that can edit files: the planner tells you to switch (e.g. to `build`) and say "continue the guided task".
+- Requires a git repository.
+
 ## Detours: deviating from the walkthrough
 
 A clarifying question often deserves more than a sentence. It might need its own spotlight on other code, or a small diagram, or a check that it landed. That's a **detour**: a short side trip of steps that branches off the main path.
@@ -120,6 +152,7 @@ In the file, a detour is just steps with `"detour": { "id", "title", "from" }`, 
 | `get_state` | Current step, progress, open questions, and what you have open/selected in the editor |
 | `goto_step` | Navigate (`index`, `id`, `next`/`prev`/`first`/`last`) |
 | `upsert_step`, `remove_step` | Edit and extend the main path live (same `id` replaces; the learner gets a notice) |
+| `propose_plan`, `begin_step`, `present_change`, `review_step`, `finish_task` | Guided tasks: plan → one reviewed step at a time → wrap-up |
 | `add_detour`, `manage_detour` | Deviate: offer a side trip that answers a question and returns; take / return / keep / drop |
 | `present` | Show ad-hoc blocks right now as a one-step detour (also works with nothing loaded) |
 | `wait_for_event` | Long-poll for `quiz_answered`, `exercise_submitted`, `user_question`, `step_changed`, `walkthrough_finished`… (HTTP only. In opencode these are pushed instead) |
@@ -129,7 +162,7 @@ Over plain MCP the server can't push, so learner actions are queued for `wait_fo
 
 ## Commands & keys
 
-**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Show Subtitles**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Set opencode Server Password**, **Copy MCP Config**, **Install Authoring Skill**, **Restart MCP Server**, **Show Log**.
+**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Show Subtitles**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Set opencode Server Password**, **Copy MCP Config**, **Install Agent Skills**, **Restart MCP Server**, **Show Log**.
 
 ## Architecture
 
@@ -142,7 +175,10 @@ src/core/        vscode-free, unit-tested under plain Node
   mcpServer.ts   stateless Streamable-HTTP MCP server over the Session
   notify.ts      learner event → agent message formatting + per-event policy
   speech.ts      Markdown → speakable text (identifiers!), sentence chunking
+  task.ts        guided tasks: plan, step authors/statuses, reviews, wrap-up
   guide.ts       agent protocol text
+src/task/
+  checkpoints.ts git snapshots in hidden refs, per-step diffs, exact reverts
 src/tts/
   kokoro.ts      managed mlx_audio.server, pipelined sentence playback, prefetch queue, disk cache
   setup.ts       install plan (venv, mlx-audio, misaki + espeak, spaCy model), toolchain discovery
@@ -157,6 +193,7 @@ src/vscode/      editor side effects
   exercise.ts    baseline snapshots + submission diffs
   panel.ts       sidebar webview host
   subtitles.ts   bottom-panel subtitle bar
+  changes.ts     step diffs: checkpoint documents, Open diff, added-line highlights
 src/extension.ts controller: Session changes → spotlight, narration, panel; panel messages → Session
 media/           webview UI (dependency-free JS + CSS using VS Code theme variables)
 skills/          SKILL.md for agents

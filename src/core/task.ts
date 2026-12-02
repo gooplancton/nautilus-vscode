@@ -60,7 +60,15 @@ export interface DecisionAnswer {
 }
 
 export class TaskOps {
+  /** Decisions answered in walkthroughs that aren't tasks (not persisted). */
+  private loose = new Map<string, { question: string; choice: string; comment?: string }>();
+
   constructor(private readonly c: TaskContext) {}
+
+  /** The learner's answer to a decision, if any. */
+  decision(decisionId: string): { question: string; choice: string; comment?: string } | undefined {
+    return this.c.wt()?.task?.decisions?.[decisionId] ?? this.loose.get(decisionId);
+  }
 
   /** The current walkthrough, if it is a guided task. */
   get task(): NormalizedWalkthrough['task'] {
@@ -177,10 +185,13 @@ export class TaskOps {
     if (!choice) {
       throw new WalkthroughValidationError('Empty choice.');
     }
-    wt.task ??= { brief: '', phase: 'building' };
-    wt.task.decisions ??= {};
-    wt.task.decisions[decisionId] = { question: block.question, choice, comment: answer.comment?.trim() || undefined };
-    if (step.id !== PLAN_STEP_ID || wt.task.phase !== 'planning') {
+    const record = { question: block.question, choice, comment: answer.comment?.trim() || undefined };
+    if (wt.task) {
+      (wt.task.decisions ??= {})[decisionId] = record;
+    } else {
+      this.loose.set(decisionId, record);
+    }
+    if (step.id !== PLAN_STEP_ID || wt.task?.phase !== 'planning') {
       this.c.push({ type: 'decision_made', stepId, decisionId, question: block.question, choice, comment: answer.comment?.trim() || undefined });
     }
     this.c.emit('render');
@@ -258,12 +269,16 @@ export class TaskOps {
     return task;
   }
 
-  approveStep(stepId: string): void {
+  /** `final`: the step's exact change (checkpoint → end checkpoint), recorded for later viewing. */
+  approveStep(stepId: string, final?: Change): void {
     const st = this.buildStep(stepId);
     if (st.task!.status !== 'awaiting_review') {
       throw new WalkthroughValidationError('Nothing to approve on this step.');
     }
     st.task!.status = 'done';
+    if (final) {
+      st.task!.change = final;
+    }
     const next = this.nextPlanned();
     this.c.push({
       type: 'change_approved',
@@ -326,13 +341,16 @@ export class TaskOps {
   }
 
   /** Agent's verdict on the learner's change. */
-  reviewStep(stepId: string, approved: boolean, feedback: string): void {
+  reviewStep(stepId: string, approved: boolean, feedback: string, final?: Change): void {
     const st = this.buildStep(stepId);
     const task = st.task!;
     if (task.status !== 'agent_reviewing') {
       throw new WalkthroughValidationError(`Step "${stepId}" is not waiting for your review (${task.status}).`);
     }
     task.status = approved ? 'done' : 'your_turn';
+    if (approved && final) {
+      task.change = final;
+    }
     this.addThread(st, 'agent', feedback);
     this.c.emit('render');
   }

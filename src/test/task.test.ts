@@ -35,6 +35,7 @@ function setup() {
     task: {
       checkpoint: (label) => cp.snapshot(`test/${label}`),
       diff: (from) => cp.diff(from),
+      diffBetween: (from, to) => cp.diff(from, to),
       saveTask: async () => {
         saved.push(JSON.stringify(serializeWalkthrough(session.walkthrough!)));
         return 'walkthroughs/tasks/retry.walkthrough.json';
@@ -144,6 +145,9 @@ test('guided task: plan → agent step with a revision → learner step → pair
   assert.equal(r.status, 'done');
   assert.match(r.next, /begin_step for "tests"/);
   assert.deepEqual(step2.task!.thread!.map((t) => t.from), ['you', 'agent', 'agent']);
+  // The approved step records its exact change (later steps won't leak into it).
+  assert.ok(step2.task!.change!.to);
+  assert.deepEqual(step2.task!.change!.files.map((f) => f.path), ['pay.ts']);
   await events();
 
   // ---- step 3: pair; learner reverts the skeleton, agent redoes it, learner completes it
