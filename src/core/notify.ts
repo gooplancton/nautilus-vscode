@@ -129,18 +129,23 @@ export function formatEvent(
       }
       break;
     }
-    case 'user_question':
+    case 'user_question': {
+      const asksDetour = ev.wantsDetour
+        ? `The learner asked for this as a DETOUR: research it, then call ${tool('add_detour')} with questionId "${ev.questionId}", a title, and 1-3 steps (spotlight the relevant code + narration; a quick quiz if useful), plus a one-line \`answer\`. It is offered to them and returns them to where they were.`
+        : `If a few sentences are enough, reply with ${tool('answer_question')} (questionId "${ev.questionId}"). If it needs code shown or more depth, deviate instead: build a detour with ${tool('add_detour')} (questionId "${ev.questionId}", title, 1-3 steps, optional one-line answer). It is offered to the learner and returns them to where they were.`;
       body = [
-        `The learner asked a question while on ${where(ev.stepId)} (questionId: ${ev.questionId}):`,
+        `The learner asked a question while on ${where(ev.stepId)}${ev.inDetour ? ` (inside the detour "${ev.inDetour}")` : ''} (questionId: ${ev.questionId}):`,
         '',
         `> ${ev.text.replace(/\n/g, '\n> ')}`,
         '',
-        `Answer with ${tool('answer_question')} (questionId "${ev.questionId}"). If showing code helps, follow up with ${tool('present')} (a spotlight + narration). Use ${tool('get_state')} to see what they have open or selected.`,
+        asksDetour,
+        `${tool('get_state')} shows what they have open or selected.`,
       ].join('\n');
-      description = `Nautilus: question: ${truncate(ev.text, 60)}`;
+      description = `Nautilus: ${ev.wantsDetour ? 'detour request' : 'question'}: ${truncate(ev.text, 60)}`;
       break;
+    }
     case 'step_changed':
-      body = `The learner moved to step ${ev.index + 1}, "${ev.title}" (stepId: ${ev.stepId}).`;
+      body = `The learner moved to ${ev.detour ? `the detour "${ev.detour}", ` : ''}step "${ev.title}" (stepId: ${ev.stepId}).`;
       description = `Nautilus: now on "${truncate(ev.title, 40)}"`;
       break;
     case 'walkthrough_loaded':

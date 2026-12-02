@@ -13,7 +13,12 @@ export type PanelMessage =
   | { kind: 'hint'; block: number }
   | { kind: 'solution'; block: number }
   | { kind: 'runCommand'; block: number }
-  | { kind: 'ask'; text: string }
+  | { kind: 'ask'; text: string; detour?: boolean }
+  | { kind: 'takeDetour'; detourId: string }
+  | { kind: 'returnFromDetour' }
+  | { kind: 'keepDetour'; detourId: string }
+  | { kind: 'dropDetour'; detourId: string }
+  | { kind: 'dismissNotice'; id: string }
   | { kind: 'copyAgentPrompt'; block?: number }
   | { kind: 'linkSession' }
   | { kind: 'retryOpencode' }

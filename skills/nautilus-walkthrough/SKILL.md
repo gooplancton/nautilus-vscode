@@ -38,7 +38,7 @@ The learner is a capable engineer who is new to this codebase, which is large an
 }
 ```
 
-Each step has a stable kebab-case `id`, a short `title`, and `blocks`. The blocks of a step run together: the spotlight opens, narration plays, and the quiz shows below it.
+Each step has a stable kebab-case `id`, a short `title`, and `blocks`. Steps with a `detour` field (`{ id, title, from }`) are optional side trips that branch off the main-path step `from`. Main-path navigation skips them. You can author them directly for tangents worth offering but not forcing; usually `add_detour` creates them. The blocks of a step run together: the spotlight opens, narration plays, and the quiz shows below it.
 
 ### Locations
 
@@ -83,7 +83,11 @@ The walkthrough and your session form a loop: you drive the learner's VS Code wi
 How to respond:
 - `exercise_submitted`: read the diff (and the files, if needed), check it against the prompt and rubric, and run relevant tests if that's cheap. Then call `grade_exercise` with specific, encouraging Markdown feedback. If it fails, point at the problem and nudge, without handing over the solution.
 - A free-text answer to grade: call `grade_quiz` against the reference answer. For a wrong multiple-choice answer you may `present` a short clarifying spotlight.
-- A learner question: call `answer_question`. If showing code helps, follow up with `present` (a spotlight + narration), which appears as a temporary "live" step. `get_state` shows what they have open or selected.
+- A learner question. Decide how much it needs:
+  - **A few sentences are enough**: call `answer_question`.
+  - **It needs code shown, or more depth, or the learner asked for a detour** (`wantsDetour`): deviate. Research it, then call `add_detour` with the `questionId`, a short `title`, 1–3 steps (spotlight the relevant code + narration, maybe a quick quiz), and optionally a one-line `answer`. The detour branches off the step where they asked, even if they've moved on, and is *offered* ("Your agent prepared a detour… [Take it]"). When they finish it, Next brings them back to where they were. Pass `navigate: "now"` only if they asked to be shown right away.
+  - `present` is for a quick one-step "look here" that interrupts immediately.
+  - `get_state` shows what they have open or selected.
 - `walkthrough_finished`: congratulate briefly, name any weak spots you saw, and offer a follow-up.
 - Your feedback belongs in the tools, because it shows up in the learner's VS Code panel next to the code. Keep chat replies to a line.
-- Improve as you go. If the learner struggles with a step, `upsert_step` a clearer version (the same `id` replaces it) or insert a bridging step, then `save_walkthrough`, so the file gets better for the next person.
+- Improve as you go. If the learner struggles with a step, `upsert_step` a clearer version (the same `id` replaces it, and they see a notice) or insert a bridging step. If a detour you made is generally useful, `manage_detour` with `keep` turns it into a permanent optional side trip. Then `save_walkthrough`, so the file gets better for the next person.

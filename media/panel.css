@@ -195,3 +195,37 @@ nav button:last-child { margin-left: auto; }
 .empty { padding-top: 12px; }
 .file-list { display: flex; flex-direction: column; gap: 4px; margin: 10px 0 16px; }
 .empty .agent { margin-top: 18px; }
+
+/* ---- detours ---- */
+.pip.detour { flex: 0.45; height: 3px; margin-top: 1px; background: var(--vscode-charts-purple, #a6e); opacity: 0.45; }
+.pip.detour.done { opacity: 0.7; }
+.notices { margin: 8px 0 0; display: flex; flex-direction: column; gap: 6px; }
+.notice {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 6px 8px; border-radius: 4px;
+  background: var(--vscode-editorWidget-background, #2b2b2b);
+  border-left: 3px solid var(--vscode-charts-purple, #a6e);
+}
+.notice.updated, .notice.added { border-left-color: var(--vscode-editorInfo-foreground, #3794ff); }
+.notice-text { flex: 1 1 60%; }
+.notice button { padding: 2px 8px; }
+.detour-banner {
+  margin: 10px 0 0; padding: 6px 10px; border-radius: 4px;
+  background: color-mix(in srgb, var(--vscode-charts-purple, #a6e) 14%, transparent);
+  border-left: 3px solid var(--vscode-charts-purple, #a6e);
+}
+.detour-label { font-weight: 600; }
+.detour-q { font-style: italic; color: var(--vscode-descriptionForeground); margin-top: 2px; }
+.keep { margin: 12px 0 0; padding: 8px 10px; border: 1px dashed var(--vscode-editorWidget-border, #8886); border-radius: 4px; }
+.keep .actions { margin-top: 6px; }
+.offers { margin: 4px 0 8px; }
+button.offer {
+  display: block; width: 100%; text-align: left; margin: 4px 0;
+  color: var(--vscode-foreground);
+  background: color-mix(in srgb, var(--vscode-charts-purple, #a6e) 12%, transparent);
+  border-left: 3px solid var(--vscode-charts-purple, #a6e);
+}
+button.offer:hover { background: color-mix(in srgb, var(--vscode-charts-purple, #a6e) 22%, transparent) !important; }
+.qa .actions { margin-top: 2px; }
+.detour-back { margin-top: 4px; font-size: 0.92em; }
+nav button { white-space: nowrap; }

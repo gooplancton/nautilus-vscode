@@ -23,7 +23,11 @@
       "blocks": [
         {
           "type": "spotlight",
-          "at": { "path": "src/core/schema.ts", "match": "export const BlockSchema = z.discriminatedUnion", "endMatch": "]);" },
+          "at": {
+            "path": "src/core/schema.ts",
+            "match": "export const BlockSchema = z.discriminatedUnion",
+            "endMatch": "]);"
+          },
           "note": "every block type lives here"
         },
         {
@@ -39,12 +43,39 @@
       "blocks": [
         {
           "type": "spotlight",
-          "at": { "path": "src/vscode/anchors.ts", "symbol": "resolveLocation" },
-          "note": "symbol → match → lines"
+          "at": {
+            "path": "src/vscode/anchors.ts",
+            "symbol": "resolveLocation"
+          },
+          "note": "symbol \u2192 match \u2192 lines"
         },
         {
           "type": "narrate",
           "text": "AI-generated codebases move fast, so line numbers rot. A location is resolved by **symbol** first (through the language server), then by a literal **match**, then by **lines**. When a preferred anchor fails, the panel shows a drift warning instead of silently pointing at the wrong code."
+        }
+      ]
+    },
+    {
+      "id": "anchors-symbols",
+      "title": "How a symbol is found",
+      "detour": {
+        "id": "symbol-lookup",
+        "title": "Under the hood: symbol lookup",
+        "from": "anchors"
+      },
+      "blocks": [
+        {
+          "type": "spotlight",
+          "at": {
+            "path": "src/vscode/anchors.ts",
+            "symbol": "findSymbol"
+          },
+          "note": "asks the language server"
+        },
+        {
+          "type": "narrate",
+          "text": "Symbols come from VS Code's document symbol provider, which is whatever language server you have installed. Names are normalised (so `submit()` matches `submit`), and a dotted path like `OrderService.submit` is walked down the outline tree. Language servers can be slow to start, so it retries for a few seconds before falling back.",
+          "speech": "Symbols come from VS Code's document symbol provider, which is whatever language server you have installed. Names are normalised, so submit with parentheses matches submit, and a dotted path like order service dot submit is walked down the outline tree. Language servers can be slow to start, so it retries for a few seconds before falling back."
         }
       ]
     },
@@ -56,9 +87,19 @@
           "type": "quiz",
           "question": "A location has both `symbol: \"OrderService.submit\"` and `lines: [40, 60]`. Someone adds 30 lines at the top of the file. What gets spotlighted?",
           "options": [
-            { "text": "Lines 40–60, now the wrong code", "explain": "Lines are only the last resort." },
-            { "text": "`OrderService.submit`, wherever it moved to", "correct": true, "explain": "The symbol is resolved first through the language server, so it follows the code." },
-            { "text": "Nothing, the step errors out", "explain": "Resolution falls back gracefully. Only a missing file is an error." }
+            {
+              "text": "Lines 40\u201360, now the wrong code",
+              "explain": "Lines are only the last resort."
+            },
+            {
+              "text": "`OrderService.submit`, wherever it moved to",
+              "correct": true,
+              "explain": "The symbol is resolved first through the language server, so it follows the code."
+            },
+            {
+              "text": "Nothing, the step errors out",
+              "explain": "Resolution falls back gracefully. Only a missing file is an error."
+            }
           ]
         }
       ]
@@ -70,8 +111,20 @@
         {
           "type": "highlight",
           "targets": [
-            { "at": { "path": "src/extension.ts", "match": "this.session.onChange((kind)" }, "note": "subscribe" },
-            { "at": { "path": "src/extension.ts", "symbol": "Controller.activateStep" }, "note": "side effects" }
+            {
+              "at": {
+                "path": "src/extension.ts",
+                "match": "this.session.onChange((kind)"
+              },
+              "note": "subscribe"
+            },
+            {
+              "at": {
+                "path": "src/extension.ts",
+                "symbol": "Controller.activateStep"
+              },
+              "note": "side effects"
+            }
           ]
         },
         {
@@ -87,7 +140,11 @@
       "blocks": [
         {
           "type": "spotlight",
-          "at": { "path": "src/core/mcpServer.ts", "match": "'wait_for_event',", "endMatch": "return ok({ events" },
+          "at": {
+            "path": "src/core/mcpServer.ts",
+            "match": "'wait_for_event',",
+            "endMatch": "return ok({ events"
+          },
           "note": "long-poll"
         },
         {
@@ -110,7 +167,10 @@
         {
           "type": "exercise",
           "prompt": "Add a read-only MCP tool `list_steps` that returns just `[{ index, id, title }]` for the loaded walkthrough (or an error if nothing is loaded). Register it next to `get_walkthrough`, and add it to the expected tool list in the MCP test.",
-          "files": ["src/core/mcpServer.ts", "src/test/mcp.test.ts"],
+          "files": [
+            "src/core/mcpServer.ts",
+            "src/test/mcp.test.ts"
+          ],
           "hints": [
             "Copy the shape of the `get_walkthrough` registration.",
             "`s.walkthrough?.steps.map((st, index) => ({ index, id: st.id, title: st.title }))`, wrapped in `guard` so that a missing walkthrough becomes an MCP error."

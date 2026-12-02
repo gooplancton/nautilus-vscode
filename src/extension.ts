@@ -48,6 +48,7 @@ class Controller implements vscode.Disposable, McpHost {
   private speaking = false;
   private lastWalkthrough?: NormalizedWalkthrough;
   private files: string[] = [];
+  private announced = new Set<string>();
   private bridge?: OpencodeBridge;
   /** The next walkthrough change comes from the learner opening a file (restore its opencode link). */
   private pendingUserLoad = false;
@@ -309,6 +310,7 @@ class Controller implements vscode.Disposable, McpHost {
     const wt = s.walkthrough;
     const step = s.currentStep;
     this.updateStatus();
+    this.announceNotices();
     const base = {
       mcp: this.mcp?.url,
       mcpError: this.mcpError,
@@ -334,20 +336,35 @@ class Controller implements vscode.Disposable, McpHost {
       title: wt.title,
       description: r(wt.description),
       file: s.filePath,
-      index: s.index,
-      count: wt.steps.length,
-      isLast: s.index >= wt.steps.length - 1,
-      steps: wt.steps.map((st) => ({ title: st.title, complete: s.isStepComplete(st), ephemeral: st.ephemeral })),
+      ...this.positionModel(),
+      steps: wt.steps.map((st, i) => ({
+        index: i,
+        title: st.detour ? `↪ ${st.detour.title}: ${st.title}` : st.title,
+        complete: s.isStepComplete(st),
+        detour: !!st.detour,
+        ephemeral: st.ephemeral,
+      })),
       stepComplete: step ? s.isStepComplete(step) : true,
+      notices: s.notices.map((n) => ({ id: n.id, kind: n.kind, text: n.text, detourId: n.detourId })),
+      offers: step && !step.detour
+        ? s.detours().filter((d) => d.from === step.id).map((d) => ({ id: d.id, title: d.title, count: d.stepIds.length, kept: d.kept, question: d.question }))
+        : [],
       hasNarration: !!step?.blocks.some((b) => b.type === 'narrate') && this.tts.name !== 'off',
       speaking: this.speaking,
       questions: s.questions
         .filter((q) => !step || q.stepId === step.id)
-        .map((q) => ({ id: q.id, text: q.text, answerHtml: r(q.answer) })),
+        .map((q) => ({
+          id: q.id,
+          text: q.text,
+          wantsDetour: q.wantsDetour,
+          answerHtml: r(q.answer),
+          detour: q.detourId ? { id: q.detourId, title: s.detour(q.detourId)?.title } : undefined,
+        })),
       step: step && {
         id: step.id,
         title: step.title,
         ephemeral: step.ephemeral,
+        detour: step.detour && this.detourModel(step.detour.id),
         blocks: step.blocks.map((b, index) => {
           switch (b.type) {
             case 'narrate':
@@ -395,6 +412,47 @@ class Controller implements vscode.Disposable, McpHost {
     });
   }
 
+  /** "Step i / n" counts the main path; inside a detour, the step it branches from. */
+  private positionModel() {
+    const s = this.session;
+    const main = s.mainPath();
+    const step = s.currentStep;
+    const anchorIndex = step?.detour ? s.walkthrough!.steps.findIndex((x) => x.id === step.detour!.from) : s.index;
+    const mainPos = Math.max(0, main.indexOf(anchorIndex));
+    const atMainEnd = !step?.detour && main.every((i) => i <= s.index);
+    return { index: s.index, mainIndex: mainPos, count: main.length, isLast: atMainEnd, isFirst: !step?.detour && main.every((i) => i >= s.index) };
+  }
+
+  private detourModel(detourId: string) {
+    const s = this.session;
+    const d = s.detour(detourId)!;
+    const ret = s.returnStepId;
+    return {
+      id: d.id,
+      title: d.title,
+      question: d.question,
+      position: d.stepIds.indexOf(s.currentStep!.id) + 1,
+      count: d.stepIds.length,
+      kept: d.kept,
+      returnTitle: ret ? s.walkthrough!.steps.find((x) => x.id === ret)?.title : undefined,
+    };
+  }
+
+  /** Surface "detour ready" outside the panel too (it may be hidden). */
+  private announceNotices(): void {
+    for (const n of this.session.notices) {
+      if (n.kind !== 'detour' || this.announced.has(n.id)) {
+        continue;
+      }
+      this.announced.add(n.id);
+      void vscode.window.showInformationMessage(n.text, 'Take it', 'Later').then((pick) => {
+        if (pick === 'Take it' && n.detourId && this.session.detour(n.detourId)) {
+          this.session.takeDetour(n.detourId, 'user');
+        }
+      });
+    }
+  }
+
   private updateStatus(): void {
     const wt = this.session.walkthrough;
     const link = this.bridge?.link;
@@ -423,7 +481,7 @@ class Controller implements vscode.Disposable, McpHost {
         return;
       case 'nav':
         if (s.walkthrough?.steps.length) {
-          const finishing = m.target === 'next' && s.index === s.walkthrough.steps.length - 1;
+          const finishing = m.target === 'next' && this.positionModel().isLast;
           s.goto(m.target, 'user');
           if (finishing) {
             void vscode.window.showInformationMessage(`🎉 You finished "${s.walkthrough.title}".`);
@@ -472,8 +530,29 @@ class Controller implements vscode.Disposable, McpHost {
         }
         return;
       }
+      case 'takeDetour':
+        s.takeDetour(m.detourId, 'user');
+        return;
+      case 'returnFromDetour':
+        s.returnFromDetour('user');
+        return;
+      case 'keepDetour':
+        s.keepDetour(m.detourId);
+        if (s.filePath) {
+          const save = await vscode.window.showInformationMessage('Detour kept. Save it to the walkthrough file now?', 'Save');
+          if (save) {
+            await this.save();
+          }
+        }
+        return;
+      case 'dropDetour':
+        s.dropDetour(m.detourId);
+        return;
+      case 'dismissNotice':
+        s.dismissNotice(m.id);
+        return;
       case 'ask':
-        s.ask(m.text);
+        s.ask(m.text, { detour: m.detour });
         return;
       case 'linkSession':
         return this.pickSession();

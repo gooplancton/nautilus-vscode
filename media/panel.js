@@ -118,22 +118,23 @@
 
   function walkthroughView(m) {
     const step = m.step;
+    const d = step?.detour;
     const header = h(
       'header',
       {},
       h('div', { class: 'row' }, h('span', { class: 'wt-title', title: m.file ?? '' }, m.title), h('button', { class: 'icon', title: 'Close walkthrough', onclick: () => post({ kind: 'close' }) }, '✕')),
       h(
         'div',
-        { class: 'progress', title: `Step ${m.index + 1} of ${m.count}` },
-        m.steps.map((s, i) =>
+        { class: 'progress', title: `Step ${m.mainIndex + 1} of ${m.count}` },
+        m.steps.map((s) =>
           h('button', {
-            class: `pip ${i === m.index ? 'current' : ''} ${s.complete ? 'done' : ''} ${s.ephemeral ? 'live' : ''}`,
-            title: `${i + 1}. ${s.title}`,
-            onclick: () => post({ kind: 'nav', target: i }),
+            class: `pip ${s.index === m.index ? 'current' : ''} ${s.complete ? 'done' : ''} ${s.detour ? 'detour' : ''} ${s.ephemeral ? 'live' : ''}`,
+            title: s.title,
+            onclick: () => post({ kind: 'nav', target: s.index }),
           }),
         ),
       ),
-      h('div', { class: 'row meta' }, h('span', {}, `Step ${m.index + 1} / ${m.count}`), agentBadge(m)),
+      h('div', { class: 'row meta' }, h('span', {}, d ? `Step ${m.mainIndex + 1} / ${m.count} · detour ${d.position}/${d.count}` : `Step ${m.mainIndex + 1} / ${m.count}`), agentBadge(m)),
     );
 
     if (!step) {
@@ -141,10 +142,14 @@
     }
 
     const blocks = step.blocks.map((b) => blockView(b, step, m));
+    const backLabel = d?.returnTitle ? `↩ Back to “${d.returnTitle}”` : '↩ Back to the main path';
+    const nextLabel = d
+      ? d.position === d.count ? 'Done ↩' : m.stepComplete ? 'Next ›' : 'Skip ›'
+      : m.isLast ? 'Finish ✓' : m.stepComplete ? 'Next ›' : 'Skip ›';
     const nav = h(
       'nav',
       {},
-      h('button', { class: 'secondary', disabled: m.index === 0, onclick: () => post({ kind: 'nav', target: 'prev' }) }, '‹ Back'),
+      h('button', { class: 'secondary', disabled: !d && m.isFirst, onclick: () => post({ kind: 'nav', target: 'prev' }) }, '‹ Back'),
       m.hasNarration
         ? h(
             'button',
@@ -154,8 +159,11 @@
         : null,
       h(
         'button',
-        { onclick: () => post({ kind: 'nav', target: 'next' }), title: m.stepComplete ? '' : 'You have unfinished quizzes/exercises on this step' },
-        m.isLast ? 'Finish ✓' : m.stepComplete ? 'Next ›' : 'Skip ›',
+        {
+          onclick: () => post({ kind: 'nav', target: 'next' }),
+          title: d && d.position === d.count ? backLabel : m.stepComplete ? '' : 'You have unfinished quizzes/exercises on this step',
+        },
+        nextLabel,
       ),
     );
 
@@ -163,11 +171,73 @@
       'div',
       {},
       header,
-      h('h2', { class: `step-title ${step.ephemeral ? 'live' : ''}` }, step.ephemeral ? h('span', { class: 'tag' }, 'live') : null, step.title),
-      m.index === 0 && m.description ? md(m.description, 'md description') : null,
+      noticesView(m),
+      d ? detourBanner(d, backLabel) : null,
+      h('h2', { class: `step-title ${d ? 'in-detour' : ''}` }, step.title),
+      m.mainIndex === 0 && !d && m.description ? md(m.description, 'md description') : null,
       blocks,
+      d && !d.kept && d.position === d.count ? keepView(d) : null,
       nav,
+      offersView(m),
       questionsView(m),
+    );
+  }
+
+  function noticesView(m) {
+    if (!m.notices?.length) return null;
+    return h(
+      'div',
+      { class: 'notices' },
+      m.notices.map((n) =>
+        h(
+          'div',
+          { class: `notice ${n.kind}` },
+          h('span', { class: 'notice-text' }, n.kind === 'detour' ? `↪ ${n.text}` : `✎ ${n.text}`),
+          n.detourId ? h('button', { onclick: () => post({ kind: 'takeDetour', detourId: n.detourId }) }, 'Take it') : null,
+          h('button', { class: 'secondary', title: 'Dismiss', onclick: () => post({ kind: 'dismissNotice', id: n.id }) }, n.detourId ? 'Later' : '✕'),
+        ),
+      ),
+    );
+  }
+
+  function detourBanner(d, backLabel) {
+    return h(
+      'div',
+      { class: 'detour-banner' },
+      h('div', { class: 'detour-label' }, `↪ Detour · ${d.title}`),
+      d.question ? h('div', { class: 'detour-q' }, `You asked: “${d.question}”`) : null,
+      h('button', { class: 'link-btn detour-back', onclick: () => post({ kind: 'returnFromDetour' }) }, backLabel),
+    );
+  }
+
+  function keepView(d) {
+    return h(
+      'div',
+      { class: 'keep' },
+      h('span', { class: 'muted small' }, 'Your agent made this detour for you. Keep it in the walkthrough for whoever comes next?'),
+      h(
+        'div',
+        { class: 'actions' },
+        h('button', { class: 'secondary', onclick: () => post({ kind: 'keepDetour', detourId: d.id }) }, 'Keep'),
+        h('button', { class: 'secondary', onclick: () => post({ kind: 'dropDetour', detourId: d.id }) }, 'Discard'),
+      ),
+    );
+  }
+
+  function offersView(m) {
+    if (!m.offers?.length) return null;
+    return h(
+      'section',
+      { class: 'offers' },
+      h('div', { class: 'block-label' }, 'Side trips from here'),
+      m.offers.map((o) =>
+        h(
+          'button',
+          { class: 'offer', title: o.question ? `Answers: ${o.question}` : '', onclick: () => post({ kind: 'takeDetour', detourId: o.id }) },
+          h('span', {}, `↪ ${o.title}`),
+          h('span', { class: 'muted small' }, ` · ${o.count} step${o.count > 1 ? 's' : ''}${o.kept ? '' : ' · new'}`),
+        ),
+      ),
     );
   }
 
@@ -333,13 +403,13 @@
       value: drafts[key] ?? '',
       oninput: (e) => { drafts[key] = e.target.value; saveDrafts(); },
       onkeydown: (e) => {
-        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send();
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(false);
       },
     });
-    function send() {
+    function send(detour) {
       const text = /** @type {HTMLTextAreaElement} */ (ta).value.trim();
       if (!text) return;
-      post({ kind: 'ask', text });
+      post({ kind: 'ask', text, detour });
       delete drafts[key];
       saveDrafts();
     }
@@ -351,11 +421,22 @@
           'div',
           { class: 'qa-item' },
           h('div', { class: 'q' }, h('strong', {}, 'You: '), q.text),
-          q.answerHtml ? md(q.answerHtml, 'md a') : h('div', { class: 'muted small' }, '⏳ waiting for an answer…'),
+          q.answerHtml ? md(q.answerHtml, 'md a') : null,
+          q.detour
+            ? h('button', { class: 'offer', onclick: () => post({ kind: 'takeDetour', detourId: q.detour.id }) }, `↪ Take the detour: ${q.detour.title ?? ''}`)
+            : null,
+          !q.answerHtml && !q.detour
+            ? h('div', { class: 'muted small' }, q.wantsDetour ? '⏳ your agent is preparing a detour…' : '⏳ waiting for an answer…')
+            : null,
         ),
       ),
       ta,
-      h('button', { class: 'secondary', onclick: send }, 'Ask'),
+      h(
+        'div',
+        { class: 'actions' },
+        h('button', { class: 'secondary', onclick: () => send(false), title: 'Quick answer under your question' }, 'Ask'),
+        h('button', { class: 'secondary', onclick: () => send(true), title: 'Your agent builds a side trip of steps that explains it, then brings you back here' }, '↪ Ask for a detour'),
+      ),
     );
   }
 

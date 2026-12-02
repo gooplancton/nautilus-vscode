@@ -22,8 +22,12 @@ Driving a session:
      useful, then grade_exercise with constructive Markdown feedback. On failure, nudge; don't give the
      solution away.
    - free-text quiz answers: grade_quiz. For wrong choice answers you may present a short clarifying spotlight.
-   - user_question: answer_question, and optionally present a spotlight/narration that shows the code.
+   - user_question: a few sentences are enough → answer_question. It needs code shown or more depth, or
+     wantsDetour is true → DEVIATE: research it, then add_detour (questionId, title, 1-3 steps, optional
+     one-line answer). The detour hangs off the step where they asked and is offered to them; they take it
+     when ready and Next brings them back to where they were. Use present only for a quick "look here".
    - walkthrough_finished: congratulate briefly, mention weak spots, offer a follow-up.
    Your feedback belongs in the tools (it shows in the learner's VS Code panel); keep chat replies short.
-4. Improve the walkthrough when it helps: upsert_step (same id replaces), remove_step, then save_walkthrough.
+4. Improve the walkthrough when it helps: upsert_step (same id replaces; the learner sees a notice), remove_step,
+   manage_detour (keep a good detour for future learners, drop a useless one), then save_walkthrough.
 Keep narration conversational and short (2-5 sentences per block); one idea per step.`;

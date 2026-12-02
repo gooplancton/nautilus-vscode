@@ -63,9 +63,9 @@ test('exposes the expected tools and instructions', async () => {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, [
-    'answer_question', 'get_authoring_guide', 'get_state', 'get_walkthrough', 'goto_step', 'grade_exercise',
-    'grade_quiz', 'list_walkthroughs', 'load_walkthrough', 'present', 'remove_step', 'save_walkthrough',
-    'upsert_step', 'wait_for_event',
+    'add_detour', 'answer_question', 'get_authoring_guide', 'get_state', 'get_walkthrough', 'goto_step',
+    'grade_exercise', 'grade_quiz', 'list_walkthroughs', 'load_walkthrough', 'manage_detour', 'present',
+    'remove_step', 'save_walkthrough', 'upsert_step', 'wait_for_event',
   ]);
   assert.match(client.getInstructions() ?? '', /wait_for_event/);
   const guide = await call('get_authoring_guide');

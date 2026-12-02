@@ -136,7 +136,7 @@ export function defineTools(host: McpHost): ToolDef[] {
     {
       name: 'upsert_step',
       description:
-        'Add a step, or replace the existing step with the same id. Use to tweak a step the learner is confused by, or to extend the walkthrough. Changes are in-memory until save_walkthrough.',
+        'Add a step to the main path, or replace the existing step with the same id (e.g. rewrite a step the learner found confusing; they see a notice). For side explanations use add_detour instead. Changes are in-memory until save_walkthrough.',
       input: {
         step: StepSchema,
         position: z
@@ -163,7 +163,7 @@ export function defineTools(host: McpHost): ToolDef[] {
     {
       name: 'present',
       description:
-        'Show blocks to the learner immediately, as a temporary "live" step inserted after the current one (not saved to the file). Ideal for answering a question with a spotlight + narration, or a quick follow-up quiz. Works even with no walkthrough loaded.',
+        'Show blocks to the learner IMMEDIATELY as a one-step temporary detour off the current step (they return with Next; not saved). For a quick "look here". To elaborate a question without interrupting, prefer add_detour (offered, can span several steps). Works even with no walkthrough loaded.',
       input: {
         blocks: z.array(BlockSchema).min(1),
         title: z.string().optional(),
@@ -172,6 +172,44 @@ export function defineTools(host: McpHost): ToolDef[] {
       run: async ({ blocks, title }) => {
         const st = s.present(blocks, title);
         return { id: st.id, index: s.index };
+      },
+    },
+    {
+      name: 'add_detour',
+      description:
+        "Deviate from the walkthrough to elaborate something: insert a detour (one or more steps) that branches off a main-path step, typically to answer a learner's question that needs more than a sentence or two, or code shown. It is inserted after the step where the question was asked (even if the learner has moved on) and OFFERED to the learner (\"Your agent prepared a detour… [Take it]\"), who returns to where they were when it ends. Use navigate: \"now\" only if they asked to be shown right away. Agent-made detours are temporary unless keep: true (or the learner keeps them), in which case save_walkthrough stores them as optional side trips for future learners.",
+      input: {
+        title: z.string().describe('Short title of the detour, e.g. "Why the cart is validated twice".'),
+        steps: z.array(StepSchema).min(1).describe('The detour\'s steps (spotlight + narration, a quiz to check understanding…). Usually 1-3.'),
+        questionId: z.string().optional().describe('The learner question this answers (from a user_question event). Links the detour to it in the panel.'),
+        answer: z.string().optional().describe('Optional one- or two-sentence answer shown under the question, next to the offer.'),
+        afterStep: z.string().optional().describe('Main-path step id to branch from. Default: where the question was asked, else the current step.'),
+        keep: z.boolean().optional().describe('Save it with the walkthrough as a permanent side trip. Default false.'),
+        navigate: z.enum(['offer', 'now']).optional().describe('offer (default): the learner chooses when. now: take them there immediately.'),
+      },
+      run: async (args) => s.addDetour(args),
+    },
+    {
+      name: 'manage_detour',
+      description:
+        'Act on an existing detour: take (move the learner into it), return (bring them back to where they left the main path), keep (save it with the walkthrough for future learners), drop (remove it).',
+      input: {
+        detourId: z.string().optional().describe('Detour id (required except for return).'),
+        action: z.enum(['take', 'return', 'keep', 'drop']),
+      },
+      run: async ({ detourId, action }) => {
+        if (action === 'return') {
+          s.returnFromDetour('agent');
+        } else if (!detourId) {
+          throw new Error('detourId is required for ' + action);
+        } else if (action === 'take') {
+          s.takeDetour(detourId, 'agent');
+        } else if (action === 'keep') {
+          s.keepDetour(detourId);
+        } else {
+          s.dropDetour(detourId);
+        }
+        return { currentStep: s.currentStep?.id, detours: s.detours() };
       },
     },
     {
@@ -233,7 +271,7 @@ export function defineTools(host: McpHost): ToolDef[] {
     {
       name: 'answer_question',
       description:
-        'Answer a question the learner typed in the panel (user_question event). The answer is shown under the question. To also point at code, call present with a spotlight afterwards.',
+        'Answer a question the learner typed in the panel (user_question event) in a few sentences; shown under the question. If the answer needs code shown or more depth (or wantsDetour is true), build a detour with add_detour (questionId, answer) instead.',
       input: {
         questionId: z.string(),
         answer: z.string().describe('Markdown answer.'),

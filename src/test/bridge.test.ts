@@ -148,6 +148,34 @@ test('questions from the panel reach the agent, answers come back', async () => 
   assert.equal(session.questions.at(-1)!.answer, 'Once at the edge, once in the domain.');
 });
 
+test('a detour request round-trips: VS Code → opencode session → add_detour → VS Code', async () => {
+  session.goto('quiz', 'user');
+  const q = session.ask('Show me how the cart total is computed', { detour: true });
+  await until(() => oc.synthetic().some((r) => r.body.text.includes(q.id)), 'detour request');
+  const msg = oc.synthetic().find((r) => r.body.text.includes(q.id))!;
+  assert.match(msg.body.description, /^Nautilus: detour request/);
+  assert.match(msg.body.text, /nautilus_add_detour/);
+  assert.equal(msg.body.resume, true);
+
+  session.goto('ex', 'user'); // learner keeps going while the agent works
+  const r = await oc.callTool(
+    'add_detour',
+    {
+      title: 'How the total is computed',
+      questionId: q.id,
+      answer: 'Line items, then discounts, then tax.',
+      steps: [{ title: 'cartTotal', blocks: [{ type: 'spotlight', at: { path: 'src/cart.ts', symbol: 'cartTotal' } }, { type: 'narrate', text: 'First the line items…' }] }],
+    },
+    'ses_A',
+  );
+  assert.ok(!r.isError, r.text);
+  const out = JSON.parse(r.text);
+  assert.equal(out.from, 'quiz', 'anchored where the question was asked');
+  assert.equal(session.currentStep!.id, 'ex', 'offered, not forced');
+  assert.equal(session.notices.at(-1)?.detourId, out.detourId);
+  assert.equal(session.questions.find((x) => x.id === q.id)?.detourId, out.detourId);
+});
+
 test('busy/idle of the linked session is tracked from the event stream', async () => {
   oc.emit('session.execution.started', { sessionID: 'ses_A' });
   await until(() => bridge.link?.busy === true, 'busy');
@@ -159,6 +187,7 @@ test('busy/idle of the linked session is tracked from the event stream', async (
 });
 
 test('failed deliveries fall back to the poll queue', async () => {
+  await session.events.wait(0); // start from an empty poll queue
   oc.failSynthetic = true;
   session.ask('lost?');
   await until(() => session.events.pending === 1, 'requeue');

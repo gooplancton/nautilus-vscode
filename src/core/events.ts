@@ -5,7 +5,7 @@
  */
 
 export type SessionEvent =
-  | { type: 'step_changed'; stepId: string; index: number; title: string }
+  | { type: 'step_changed'; stepId: string; index: number; title: string; /** Title of the detour the step belongs to. */ detour?: string }
   | { type: 'walkthrough_loaded'; title: string; path?: string }
   | { type: 'walkthrough_finished'; title: string }
   | {
@@ -36,7 +36,16 @@ export type SessionEvent =
       attempt: number;
       needsGrading: boolean;
     }
-  | { type: 'user_question'; questionId: string; stepId?: string; text: string };
+  | {
+      type: 'user_question';
+      questionId: string;
+      stepId?: string;
+      text: string;
+      /** The learner explicitly asked for the answer as a detour. */
+      wantsDetour?: boolean;
+      /** Title of the detour the learner is in, if any. */
+      inDetour?: string;
+    };
 
 export type StampedEvent = SessionEvent & { seq: number; at: string };
 

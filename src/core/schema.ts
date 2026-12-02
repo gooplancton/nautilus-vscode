@@ -164,6 +164,20 @@ export type QuizBlock = z.infer<typeof QuizBlockSchema>;
 export type ExerciseBlock = z.infer<typeof ExerciseBlockSchema>;
 export type CommandBlock = z.infer<typeof CommandBlockSchema>;
 
+/**
+ * Detours are optional side trips hanging off a main-path step: consecutive
+ * steps sharing a detour id, placed right after their anchor step. Main-path
+ * navigation skips them; taking one walks through it and returns.
+ */
+export const DetourRefSchema = z.object({
+  id: z.string().regex(/^[A-Za-z0-9_.-]+$/).describe('Detour group id, shared by all steps of the detour.'),
+  title: z.string().describe('Short title of the side trip, e.g. "Why the cart is validated twice".'),
+  from: z.string().describe('Id of the main-path step this detour branches off.'),
+  question: z.string().optional().describe('The learner question that prompted it, if any.'),
+});
+
+export type DetourRef = z.infer<typeof DetourRefSchema>;
+
 export const StepSchema = z
   .object({
     id: z
@@ -173,6 +187,9 @@ export const StepSchema = z
       .describe('Stable identifier (letters, digits, - _ .). Auto-assigned if omitted. Used by MCP tools to address steps.'),
     title: z.string().describe('Short step title.'),
     blocks: z.array(BlockSchema).describe('Building blocks, executed/rendered together in order.'),
+    detour: DetourRefSchema.optional().describe(
+      'Marks this step as part of a detour (an optional side trip) instead of the main path. Normally set by add_detour.',
+    ),
   })
   .describe('One step of the walkthrough.');
 
@@ -191,7 +208,11 @@ export const WalkthroughSchema = z
 export type Walkthrough = z.infer<typeof WalkthroughSchema>;
 
 /** Steps after normalisation always carry an id. */
-export type NormalizedStep = Step & { id: string; /** Added live by the agent via `present`; not saved. */ ephemeral?: boolean };
+export type NormalizedStep = Step & {
+  id: string;
+  /** Added live by the agent and not (yet) kept: dropped when saving. */
+  ephemeral?: boolean;
+};
 export type NormalizedWalkthrough = Omit<Walkthrough, 'steps'> & { steps: NormalizedStep[] };
 
 export class WalkthroughValidationError extends Error {

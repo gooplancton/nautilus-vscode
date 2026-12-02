@@ -85,6 +85,18 @@ A walkthrough is tied to an **opencode session**, and the two drive each other:
 
 Settings: `nautilus.opencode.enabled`, `nautilus.opencode.url` (empty = auto-discover the shared service; for a custom server, store its password with **Nautilus: Set opencode Server Password**), `nautilus.opencode.notify`.
 
+## Detours: deviating from the walkthrough
+
+A clarifying question often deserves more than a sentence. It might need its own spotlight on other code, or a small diagram, or a check that it landed. That's a **detour**: a short side trip of steps that branches off the main path.
+
+- **Asking.** Type a question in the panel and choose **Ask** (a quick answer) or **↪ Ask for a detour**. Either way it goes to the agent's session. The message tells the agent to deviate when the question needs it.
+- **Building.** The agent researches, then calls `add_detour` with the steps. The detour hangs off the step where you asked, even if you've moved on meanwhile. It's **offered**, not forced: a banner and a VS Code notification say *"Your agent prepared a detour: … [Take it] [Later]"*, and the step shows it under **Side trips from here**.
+- **Taking it.** The panel shows *↪ Detour · title* and the question it answers. Next walks through the detour, and at its end **↩ Back to "…"** returns you to exactly where you were. Main-path Next/Back skip detours, and detour pips are drawn thinner.
+- **Keeping it.** Agent-made detours are temporary. At the end of one you can **Keep** it (it's saved as an optional side trip for the next person) or **Discard** it. The agent can do the same with `manage_detour`.
+- **Edits are visible.** When the agent rewrites the step you're on, or adds a step, a notice tells you.
+
+In the file, a detour is just steps with `"detour": { "id", "title", "from" }`, placed after their `from` step. Authors can write them directly for tangents worth offering but not forcing.
+
 ## MCP tools
 
 | Tool | Purpose |
@@ -93,8 +105,9 @@ Settings: `nautilus.opencode.enabled`, `nautilus.opencode.url` (empty = auto-dis
 | `list_walkthroughs`, `load_walkthrough`, `get_walkthrough`, `save_walkthrough` | Files |
 | `get_state` | Current step, progress, open questions, and what you have open/selected in the editor |
 | `goto_step` | Navigate (`index`, `id`, `next`/`prev`/`first`/`last`) |
-| `upsert_step`, `remove_step` | Edit and extend the walkthrough live (same `id` replaces) |
-| `present` | Show ad-hoc blocks right now as a temporary "live" step (also works with nothing loaded) |
+| `upsert_step`, `remove_step` | Edit and extend the main path live (same `id` replaces; the learner gets a notice) |
+| `add_detour`, `manage_detour` | Deviate: offer a side trip that answers a question and returns; take / return / keep / drop |
+| `present` | Show ad-hoc blocks right now as a one-step detour (also works with nothing loaded) |
 | `wait_for_event` | Long-poll for `quiz_answered`, `exercise_submitted`, `user_question`, `step_changed`, `walkthrough_finished`… (HTTP only. In opencode these are pushed instead) |
 | `grade_exercise`, `grade_quiz`, `answer_question` | Respond to the learner |
 

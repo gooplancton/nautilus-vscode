@@ -422,6 +422,35 @@
               ]
             },
             "description": "Building blocks, executed/rendered together in order."
+          },
+          "detour": {
+            "description": "Marks this step as part of a detour (an optional side trip) instead of the main path. Normally set by add_detour.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.-]+$",
+                "description": "Detour group id, shared by all steps of the detour."
+              },
+              "title": {
+                "type": "string",
+                "description": "Short title of the side trip, e.g. \"Why the cart is validated twice\"."
+              },
+              "from": {
+                "type": "string",
+                "description": "Id of the main-path step this detour branches off."
+              },
+              "question": {
+                "description": "The learner question that prompted it, if any.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "from"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [

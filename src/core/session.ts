@@ -2,6 +2,11 @@
  * Walkthrough session: the pure (vscode-free) state machine shared by the
  * player UI and the MCP server. The VS Code layer subscribes to `onChange`
  * and performs side effects (spotlight, narration, panel rendering).
+ *
+ * Main path vs detours: steps carrying `detour` are optional side trips
+ * placed right after the main-path step they branch from. Next/Back on the
+ * main path skip them; taking one walks through it and returns the learner
+ * to where they were.
  */
 import { EventQueue } from './events';
 import {
@@ -37,7 +42,44 @@ export interface Question {
   id: string;
   stepId?: string;
   text: string;
+  /** The learner asked for the answer as a detour. */
+  wantsDetour?: boolean;
   answer?: string;
+  /** Detour built to answer it. */
+  detourId?: string;
+}
+
+/** Something the agent did that the learner should notice. */
+export interface Notice {
+  id: string;
+  kind: 'detour' | 'updated' | 'added';
+  text: string;
+  detourId?: string;
+  stepId?: string;
+}
+
+export interface DetourSummary {
+  id: string;
+  title: string;
+  from: string;
+  question?: string;
+  stepIds: string[];
+  /** Saved with the walkthrough (otherwise dropped on save). */
+  kept: boolean;
+}
+
+export interface AddDetourInput {
+  title: string;
+  steps: unknown[];
+  /** Main-path step to branch from. Defaults to where the question was asked, else the current step. */
+  afterStep?: string;
+  questionId?: string;
+  /** Short answer shown under the question. */
+  answer?: string;
+  /** Keep it in the walkthrough file for future learners. Default false. */
+  keep?: boolean;
+  /** offer (default): the learner decides; now: take them there immediately. */
+  navigate?: 'offer' | 'now';
 }
 
 /**
@@ -50,16 +92,21 @@ export type StepTarget = number | string | 'next' | 'prev' | 'first' | 'last';
 
 export type InsertPosition = 'end' | 'after_current' | 'before_current' | number;
 
+const MAX_NOTICES = 5;
+
 export class Session {
   readonly events = new EventQueue();
 
   private wt: NormalizedWalkthrough | undefined;
   private _filePath: string | undefined;
   private _index = 0;
+  /** Step id to return to when leaving the current detour. */
+  private detourReturn: string | undefined;
   private quiz = new Map<string, QuizProgress>();
   private exercise = new Map<string, ExerciseProgress>();
   private _questions: Question[] = [];
-  private questionSeq = 0;
+  private _notices: Notice[] = [];
+  private seq = 0;
   private listeners = new Set<(kind: ChangeKind) => void>();
 
   onChange(fn: (kind: ChangeKind) => void): () => void {
@@ -94,6 +141,9 @@ export class Session {
   get questions(): readonly Question[] {
     return this._questions;
   }
+  get notices(): readonly Notice[] {
+    return this._notices;
+  }
 
   quizProgress(stepId: string, blockIndex: number): QuizProgress | undefined {
     return this.quiz.get(key(stepId, blockIndex));
@@ -124,15 +174,193 @@ export class Session {
     });
   }
 
+  // ---------------------------------------------------------------- detours
+
+  /** Indices of main-path steps. */
+  mainPath(): number[] {
+    return (this.wt?.steps ?? []).flatMap((s, i) => (s.detour ? [] : [i]));
+  }
+
+  /** All detour groups, in walkthrough order. */
+  detours(): DetourSummary[] {
+    const out = new Map<string, DetourSummary>();
+    for (const s of this.wt?.steps ?? []) {
+      if (!s.detour) {
+        continue;
+      }
+      let d = out.get(s.detour.id);
+      if (!d) {
+        d = { id: s.detour.id, title: s.detour.title, from: s.detour.from, question: s.detour.question, stepIds: [], kept: true };
+        out.set(d.id, d);
+      }
+      d.stepIds.push(s.id);
+      d.kept &&= !s.ephemeral;
+    }
+    return [...out.values()];
+  }
+
+  detour(id: string): DetourSummary | undefined {
+    return this.detours().find((d) => d.id === id);
+  }
+
+  /** Where the current detour returns to (step id), when in one. */
+  get returnStepId(): string | undefined {
+    return this.currentStep?.detour ? this.detourReturn ?? this.currentStep.detour.from : undefined;
+  }
+
+  /**
+   * Insert a detour after a main-path step: the agent's elaboration of a
+   * learner question (or any side trip). Offered to the learner unless
+   * `navigate: 'now'`.
+   */
+  addDetour(input: AddDetourInput): { detourId: string; stepIds: string[]; from: string; navigated: boolean } {
+    const wt = this.ensureLive();
+    if (!input.steps.length) {
+      throw new WalkthroughValidationError('A detour needs at least one step.');
+    }
+    const question = input.questionId ? this.findQuestion(input.questionId) : undefined;
+    const ids = new Set(wt.steps.map((s) => s.id));
+    const parsed = input.steps.map((raw) => parseStep(raw, ids));
+
+    if (wt.steps.length === 0) {
+      // Nothing to branch from: these simply become the walkthrough.
+      parsed.forEach((s) => (s.ephemeral = !input.keep));
+      wt.steps.push(...parsed);
+      this._index = 0;
+      this.emit('activate');
+      return { detourId: '', stepIds: parsed.map((s) => s.id), from: '', navigated: true };
+    }
+
+    // Anchor on the main path: explicit, else where the question was asked, else here.
+    let anchorId = input.afterStep ?? question?.stepId ?? this.currentStep!.id;
+    let anchor = wt.steps.find((s) => s.id === anchorId);
+    if (!anchor) {
+      throw new WalkthroughValidationError(`No step with id "${anchorId}".`);
+    }
+    if (anchor.detour) {
+      anchorId = anchor.detour.from; // no nesting: hang it off the same main step
+      anchor = wt.steps.find((s) => s.id === anchorId)!;
+    }
+
+    const existing = new Set(this.detours().map((d) => d.id));
+    let n = existing.size + 1;
+    while (existing.has(`detour-${n}`)) {
+      n++;
+    }
+    const detourId = `detour-${n}`;
+    const ref = { id: detourId, title: input.title, from: anchorId, question: question?.text };
+    parsed.forEach((s, k) => {
+      // Give generated ids a readable, collision-free name.
+      const given = (input.steps[k] as { id?: unknown } | null)?.id;
+      if (typeof given !== 'string' || ids.has(given)) {
+        let id = `${detourId}-${k + 1}`;
+        while (ids.has(id)) {
+          id += '_';
+        }
+        s.id = id;
+      }
+      ids.add(s.id);
+      s.detour = ref;
+      s.ephemeral = !input.keep;
+    });
+
+    // After the anchor and any detours already hanging off it.
+    let at = wt.steps.indexOf(anchor) + 1;
+    while (at < wt.steps.length && wt.steps[at].detour?.from === anchorId) {
+      at++;
+    }
+    wt.steps.splice(at, 0, ...parsed);
+    if (at <= this._index) {
+      this._index += parsed.length;
+    }
+
+    if (question) {
+      question.detourId = detourId;
+      if (input.answer) {
+        question.answer = input.answer;
+      }
+    }
+
+    const navigated = input.navigate === 'now';
+    if (navigated) {
+      this.takeDetour(detourId, 'agent');
+    } else {
+      this.notify({ kind: 'detour', text: `Your agent prepared a detour: "${input.title}"`, detourId });
+      this.emit('render');
+    }
+    return { detourId, stepIds: parsed.map((s) => s.id), from: anchorId, navigated };
+  }
+
+  takeDetour(detourId: string, origin: Origin): NormalizedStep {
+    const d = this.requireDetour(detourId);
+    const cur = this.currentStep;
+    if (cur?.detour?.id !== detourId) {
+      // Return to where the learner is now (or to the return point of the detour they're in).
+      this.detourReturn = cur?.detour ? this.returnStepId : cur?.id;
+    }
+    this._notices = this._notices.filter((n) => n.detourId !== detourId);
+    return this.moveTo(this.indexOf(d.stepIds[0]), origin);
+  }
+
+  returnFromDetour(origin: Origin): NormalizedStep | undefined {
+    const cur = this.currentStep;
+    if (!cur?.detour) {
+      return cur;
+    }
+    const target = [this.detourReturn, cur.detour.from].map((id) => (id ? this.indexOfOrUndefined(id) : undefined)).find((i) => i !== undefined);
+    this.detourReturn = undefined;
+    return this.moveTo(target ?? this.mainPath()[0] ?? 0, origin);
+  }
+
+  /** Keep an agent-made detour in the walkthrough (saved with it). */
+  keepDetour(detourId: string): void {
+    const d = this.requireDetour(detourId);
+    for (const id of d.stepIds) {
+      this.wt!.steps[this.indexOf(id)].ephemeral = false;
+    }
+    this.emit('render');
+  }
+
+  dropDetour(detourId: string): void {
+    this.requireDetour(detourId);
+    if (this.currentStep?.detour?.id === detourId) {
+      this.returnFromDetour('agent');
+    }
+    const currentId = this.currentStep?.id;
+    this.wt!.steps = this.wt!.steps.filter((s) => s.detour?.id !== detourId);
+    this._index = Math.max(0, currentId ? this.indexOf(currentId) : 0);
+    for (const q of this._questions) {
+      if (q.detourId === detourId) {
+        q.detourId = undefined;
+      }
+    }
+    this._notices = this._notices.filter((n) => n.detourId !== detourId);
+    this.emit('render');
+  }
+
+  dismissNotice(id: string): void {
+    this._notices = this._notices.filter((n) => n.id !== id);
+    this.emit('render');
+  }
+
+  private notify(n: Omit<Notice, 'id'>): void {
+    this._notices.push({ ...n, id: `n${++this.seq}` });
+    if (this._notices.length > MAX_NOTICES) {
+      this._notices.splice(0, this._notices.length - MAX_NOTICES);
+    }
+  }
+
   // -------------------------------------------------------------- lifecycle
 
   load(wt: NormalizedWalkthrough, opts: { filePath?: string; startAt?: StepTarget; origin: Origin }): void {
     this.wt = wt;
     this._filePath = opts.filePath;
-    this._index = 0;
+    this._index = this.mainPath()[0] ?? 0;
+    this.detourReturn = undefined;
     this.quiz.clear();
     this.exercise.clear();
     this._questions = [];
+    this._notices = [];
     if (opts.origin === 'user') {
       this.events.push({ type: 'walkthrough_loaded', title: wt.title, path: opts.filePath });
     }
@@ -146,6 +374,8 @@ export class Session {
     this.wt = undefined;
     this._filePath = undefined;
     this._index = 0;
+    this.detourReturn = undefined;
+    this._notices = [];
     this.emit('activate');
   }
 
@@ -161,24 +391,39 @@ export class Session {
 
   // ------------------------------------------------------------- navigation
 
+  /**
+   * Resolve a target to a step index. next/prev follow the main path, or the
+   * current detour; leaving a detour's end resolves to its return point.
+   */
   resolveTarget(target: StepTarget): number {
     const wt = this.require();
-    const last = wt.steps.length - 1;
+    const steps = wt.steps;
+    const last = steps.length - 1;
+    const main = this.mainPath();
+    const cur = steps[this._index];
     let idx: number;
     if (typeof target === 'number') {
       idx = target;
-    } else if (target === 'next') {
-      idx = this._index + 1;
-    } else if (target === 'prev') {
-      idx = this._index - 1;
     } else if (target === 'first') {
-      idx = 0;
+      idx = main[0] ?? 0;
     } else if (target === 'last') {
-      idx = last;
+      idx = main.at(-1) ?? last;
+    } else if (target === 'next' || target === 'prev') {
+      const dir = target === 'next' ? 1 : -1;
+      if (cur?.detour) {
+        const neighbour = steps[this._index + dir];
+        idx = neighbour?.detour?.id === cur.detour.id ? this._index + dir : this.indexOfOrUndefined(this.returnStepId ?? '') ?? this._index;
+      } else {
+        const pos = dir > 0 ? main.find((i) => i > this._index) : [...main].reverse().find((i) => i < this._index);
+        if (pos === undefined) {
+          throw new WalkthroughValidationError(dir > 0 ? 'Already at the last step.' : 'Already at the first step.');
+        }
+        idx = pos;
+      }
     } else {
-      idx = wt.steps.findIndex((s) => s.id === target);
+      idx = steps.findIndex((s) => s.id === target);
       if (idx < 0) {
-        throw new WalkthroughValidationError(`No step with id "${target}". Known ids: ${wt.steps.map((s) => s.id).join(', ')}`);
+        throw new WalkthroughValidationError(`No step with id "${target}". Known ids: ${steps.map((s) => s.id).join(', ')}`);
       }
     }
     if (idx < 0 || idx > last) {
@@ -189,17 +434,41 @@ export class Session {
 
   goto(target: StepTarget, origin: Origin): NormalizedStep {
     const wt = this.require();
-    if (target === 'next' && this._index >= wt.steps.length - 1) {
+    const cur = this.currentStep;
+    const atMainEnd = !cur?.detour && this.mainPath().every((i) => i <= this._index);
+    if (target === 'next' && atMainEnd) {
       if (origin === 'user') {
         this.events.push({ type: 'walkthrough_finished', title: wt.title });
       }
       this.emit('render');
-      return wt.steps[this._index];
+      return cur!;
     }
-    this._index = this.resolveTarget(target);
-    const step = wt.steps[this._index];
+    if (target === 'prev' && !cur?.detour && this.mainPath().every((i) => i >= this._index)) {
+      return cur!; // already at the start
+    }
+    const idx = this.resolveTarget(target);
+    const dest = wt.steps[idx];
+    if (dest.detour && dest.detour.id !== cur?.detour?.id) {
+      // Jumping into a detour (e.g. clicking its pip): remember where we came from.
+      this.detourReturn = cur?.detour ? this.returnStepId : cur?.id;
+      this._notices = this._notices.filter((n) => n.detourId !== dest.detour!.id);
+    } else if (!dest.detour) {
+      this.detourReturn = undefined;
+    }
+    return this.moveTo(idx, origin);
+  }
+
+  private moveTo(idx: number, origin: Origin): NormalizedStep {
+    this._index = idx;
+    const step = this.wt!.steps[idx];
     if (origin === 'user') {
-      this.events.push({ type: 'step_changed', stepId: step.id, index: this._index, title: step.title });
+      this.events.push({
+        type: 'step_changed',
+        stepId: step.id,
+        index: idx,
+        title: step.title,
+        detour: step.detour?.title,
+      });
     }
     this.emit('activate');
     return step;
@@ -208,8 +477,8 @@ export class Session {
   // ---------------------------------------------------------------- editing
 
   /**
-   * Insert a step, or replace the step with the same id.
-   * Returns the resulting index.
+   * Insert a step, or replace the step with the same id (keeping its detour
+   * membership unless the new one says otherwise). Returns the resulting index.
    */
   upsertStep(input: unknown, position: InsertPosition = 'end', go = false): { index: number; replaced: boolean; step: NormalizedStep } {
     const wt = this.ensureLive();
@@ -218,14 +487,23 @@ export class Session {
     let index: number;
     let replaced = false;
     if (existing >= 0) {
+      const old = wt.steps[existing];
+      step.detour ??= old.detour;
+      step.ephemeral = old.ephemeral;
       wt.steps[existing] = step;
       index = existing;
       replaced = true;
+      if (existing === this._index && !go) {
+        this.notify({ kind: 'updated', text: 'Your agent updated this step.', stepId: step.id });
+      }
     } else {
       index = this.insertIndex(position);
       wt.steps.splice(index, 0, step);
       if (wt.steps.length > 1 && index <= this._index && !go) {
         this._index++; // keep the learner on the same step
+      }
+      if (!go && wt.steps.length > 1) {
+        this.notify({ kind: 'added', text: `Your agent added the step "${step.title}".`, stepId: step.id });
       }
     }
     if (go) {
@@ -243,34 +521,35 @@ export class Session {
     if (idx < 0) {
       throw new WalkthroughValidationError(`No step with id "${id}".`);
     }
-    const [removed] = wt.steps.splice(idx, 1);
     const wasCurrent = idx === this._index;
-    // Dismissing a live step returns to where the learner was; otherwise the next step takes its place.
-    if (idx < this._index || this._index >= wt.steps.length || (wasCurrent && removed.ephemeral)) {
+    if (wasCurrent && wt.steps[idx].detour) {
+      // Removing the detour step the learner is on: send them back first.
+      const ret = this.returnStepId;
+      wt.steps.splice(idx, 1);
+      const back = ret ? this.indexOfOrUndefined(ret) : undefined;
+      this._index = back ?? Math.min(idx, wt.steps.length - 1);
+      this.detourReturn = undefined;
+      this.emit('activate');
+      return;
+    }
+    wt.steps.splice(idx, 1);
+    if (idx < this._index || this._index >= wt.steps.length) {
       this._index = Math.max(0, this._index - 1);
     }
     this.emit(wasCurrent ? 'activate' : 'render');
   }
 
-  /** Show ad-hoc blocks right now as an ephemeral step after the current one (not saved). */
+  /** Show ad-hoc blocks right now: a one-step detour off the current step (not saved). */
   present(blocksInput: unknown, title?: string): NormalizedStep {
     const blocks: Block[] = parseBlocks(blocksInput);
-    const wt = this.ensureLive();
-    const ids = new Set(wt.steps.map((s) => s.id));
-    let n = 1;
-    while (ids.has(`live-${n}`)) {
-      n++;
-    }
-    const step: NormalizedStep = { id: `live-${n}`, title: title ?? 'From your agent', blocks, ephemeral: true };
-    const index = wt.steps.length === 0 ? 0 : this._index + 1;
-    wt.steps.splice(index, 0, step);
-    this._index = index;
-    this.emit('activate');
-    return step;
+    const t = title ?? 'From your agent';
+    const r = this.addDetour({ title: t, steps: [{ title: t, blocks }], navigate: 'now' });
+    return this.wt!.steps[this.indexOf(r.stepIds[0])];
   }
 
   private insertIndex(position: InsertPosition): number {
-    const len = this.wt!.steps.length;
+    const steps = this.wt!.steps;
+    const len = steps.length;
     if (len === 0) {
       return 0;
     }
@@ -278,7 +557,14 @@ export class Session {
       return len;
     }
     if (position === 'after_current') {
-      return this._index + 1;
+      // After the current step and any detours hanging off it (or after the current detour).
+      const cur = steps[this._index];
+      const anchor = cur.detour?.from ?? cur.id;
+      let at = (cur.detour ? this.indexOf(anchor) : this._index) + 1;
+      while (at < len && steps[at].detour?.from === anchor) {
+        at++;
+      }
+      return at;
     }
     if (position === 'before_current') {
       return this._index;
@@ -379,19 +665,24 @@ export class Session {
     this.emit('render');
   }
 
-  ask(text: string): Question {
-    const q: Question = { id: `q${++this.questionSeq}`, stepId: this.currentStep?.id, text: text.trim() };
+  ask(text: string, opts: { detour?: boolean } = {}): Question {
+    const q: Question = { id: `q${++this.seq}`, stepId: this.currentStep?.id, text: text.trim(), wantsDetour: opts.detour || undefined };
     this._questions.push(q);
-    this.events.push({ type: 'user_question', questionId: q.id, stepId: q.stepId, text: q.text });
+    const step = this.currentStep;
+    this.events.push({
+      type: 'user_question',
+      questionId: q.id,
+      stepId: q.stepId,
+      text: q.text,
+      wantsDetour: q.wantsDetour,
+      inDetour: step?.detour?.title,
+    });
     this.emit('render');
     return q;
   }
 
   answerQuestion(questionId: string, answer: string): Question {
-    const q = this._questions.find((x) => x.id === questionId);
-    if (!q) {
-      throw new WalkthroughValidationError(`No question with id "${questionId}".`);
-    }
+    const q = this.findQuestion(questionId);
     q.answer = answer;
     this.emit('render');
     return q;
@@ -406,27 +697,32 @@ export class Session {
       return { loaded: false };
     }
     const step = this.currentStep;
+    const main = this.mainPath();
     return {
       loaded: true,
       title: wt.title,
       file: this._filePath,
       stepCount: wt.steps.length,
+      mainPathLength: main.length,
       currentIndex: this._index,
       currentStep: step,
+      inDetour: step?.detour ? { ...step.detour, returnTo: this.returnStepId } : undefined,
       steps: wt.steps.map((s, i) => ({
         index: i,
         id: s.id,
         title: s.title,
+        detour: s.detour?.id,
         ephemeral: s.ephemeral || undefined,
         complete: this.isStepComplete(s),
       })),
+      detours: this.detours(),
       progress: {
         quizzes: [...this.quiz.entries()].map(([k, v]) => ({ key: k, ...v })),
         exercises: [...this.exercise.entries()]
           .filter(([, v]) => v.attempts > 0)
           .map(([k, v]) => ({ key: k, status: v.status, attempts: v.attempts, feedback: v.feedback })),
       },
-      openQuestions: this._questions.filter((q) => q.answer === undefined),
+      openQuestions: this._questions.filter((q) => q.answer === undefined && !q.detourId),
       pendingEvents: this.events.pending,
     };
   }
@@ -438,6 +734,35 @@ export class Session {
       throw new WalkthroughValidationError('No walkthrough is loaded.');
     }
     return this.wt;
+  }
+
+  private requireDetour(id: string): DetourSummary {
+    const d = this.detour(id);
+    if (!d) {
+      throw new WalkthroughValidationError(`No detour with id "${id}". Known: ${this.detours().map((x) => x.id).join(', ') || 'none'}`);
+    }
+    return d;
+  }
+
+  private findQuestion(id: string): Question {
+    const q = this._questions.find((x) => x.id === id);
+    if (!q) {
+      throw new WalkthroughValidationError(`No question with id "${id}".`);
+    }
+    return q;
+  }
+
+  private indexOf(stepId: string): number {
+    const i = this.indexOfOrUndefined(stepId);
+    if (i === undefined) {
+      throw new WalkthroughValidationError(`No step with id "${stepId}".`);
+    }
+    return i;
+  }
+
+  private indexOfOrUndefined(stepId: string): number | undefined {
+    const i = this.wt?.steps.findIndex((s) => s.id === stepId) ?? -1;
+    return i >= 0 ? i : undefined;
   }
 
   private block<T extends Block>(stepId: string, blockIndex: number, type: T['type']): T {
