@@ -46,15 +46,26 @@ Then ask: *"Make me a walkthrough of how a request flows through the API layer."
 
 > If you once added `nautilus` to `opencode.json` by hand, remove it, or you'll get the tools twice.
 
-### 4. Narration voice
+### 4. Narration voice: Kokoro on Apple Silicon (recommended)
 
-Default is the OS voice, free and offline: macOS `say`, Windows SAPI, Linux `spd-say` / `espeak-ng` / `espeak`. For a much nicer local voice, use [Piper](https://github.com/rhasspy/piper):
+Narration is the main channel, so it should sound good. On an Apple Silicon Mac, Nautilus runs **[Kokoro-82M](https://huggingface.co/mlx-community/Kokoro-82M-bf16)** locally through **[mlx-audio](https://github.com/Blaizzy/mlx-audio)**. It sounds natural, generates far faster than real time, and is private: narration about your code never leaves the machine.
 
-```jsonc
-"nautilus.tts.command": "piper --model ~/voices/en_US-amy-medium.onnx --output-raw | aplay -r 22050 -f S16_LE -t raw -"
-```
+1. Run **Nautilus: Set Up Kokoro Voice** (it's also offered the first time you open a walkthrough). It needs [`uv`](https://docs.astral.sh/uv/) (`brew install uv`) or a Python ≥ 3.11, and it:
+   - creates a private Python 3.12 environment in VS Code's storage for the extension;
+   - installs `mlx-audio[server]` and Kokoro's English text processing: `misaki`, spaCy with `en_core_web_sm` pre-installed, and the **espeak-ng fallback**. Without that fallback Kokoro silently *skips* words it doesn't know, and code identifiers are exactly those words. It skips `misaki[en]`'s PyTorch dependency, which Kokoro doesn't use;
+   - downloads the model and plays a test line.
+2. **Nautilus: Pick Narration Voice** lists Kokoro's voices and **previews each one as you move through the list** (`af_heart`, `af_bella`, `am_michael`, `bf_emma`, `bm_george`, …).
 
-Any command that reads text from stdin works. Other settings: `nautilus.tts.engine` (`auto`/`os`/`command`/`off`), `nautilus.tts.voice`, `nautilus.tts.rate`, `nautilus.tts.autoplay`. Cloud engines plug in by implementing `TtsEngine` in `src/vscode/tts.ts`.
+How it runs:
+- Nautilus starts `mlx_audio.server` on a free `127.0.0.1` port the first time narration is needed (CORS limited to itself), keeps Kokoro loaded, and stops it with VS Code.
+- Narration is split into sentences. The first one plays while the rest is generated, so it starts almost immediately.
+- Audio is cached on disk. With `nautilus.tts.prefetch: "all"` (the default), opening a walkthrough renders all of its narration in the background, at a lower priority than whatever is playing. Stepping forward is then instant, and so are side trips offered on a step.
+- Identifiers in backticks are read the way a person would: `` `OrderService.submit()` `` → "Order Service dot submit", `` `src/api/checkout.ts` `` → "checkout dot ts". A `speech` field on a narrate block still overrides everything.
+- If Kokoro fails, that narration falls back to the OS voice with a one-time warning, so narration is never silent.
+
+Settings: `nautilus.tts.kokoro.voice`, `nautilus.tts.kokoro.model` (bf16, or 8/6/4-bit quantized), `nautilus.tts.kokoro.langCode`, `nautilus.tts.rate` (speed), `nautilus.tts.prefetch` (`all` / `next` / `off`). To use a speech server you already run (your own `mlx_audio.server`, or [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) on another machine), set `nautilus.tts.kokoro.serverUrl`. Any OpenAI-compatible `/v1/audio/speech` endpoint works.
+
+Other engines: `nautilus.tts.engine` can also be `os` (macOS `say`, Windows SAPI, Linux `spd-say`/`espeak-ng`), `command` (any command that reads text on stdin, e.g. [Piper](https://github.com/rhasspy/piper)), or `off`. Cloud engines plug in by implementing `TtsEngine` in `src/vscode/tts.ts`.
 
 ## The feedback loop with opencode
 
@@ -115,7 +126,7 @@ Over plain MCP the server can't push, so learner actions are queued for `wait_fo
 
 ## Commands & keys
 
-**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Set opencode Server Password**, **Copy MCP Config**, **Install Authoring Skill**, **Restart MCP Server**, **Show Log**.
+**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Set opencode Server Password**, **Copy MCP Config**, **Install Authoring Skill**, **Restart MCP Server**, **Show Log**.
 
 ## Architecture
 
@@ -127,14 +138,19 @@ src/core/        vscode-free, unit-tested under plain Node
   tools.ts       transport-neutral tool definitions (shared by both transports)
   mcpServer.ts   stateless Streamable-HTTP MCP server over the Session
   notify.ts      learner event → agent message formatting + per-event policy
+  speech.ts      Markdown → speakable text (identifiers!), sentence chunking
   guide.ts       agent protocol text
+src/tts/
+  kokoro.ts      managed mlx_audio.server, pipelined sentence playback, prefetch queue, disk cache
+  setup.ts       install plan (venv, mlx-audio, misaki + espeak, spaCy model), toolchain discovery
 src/opencode/
   bridge.ts      opencode v2: service discovery, client-MCP tool registration,
                  session linking, synthetic-message delivery, busy/idle tracking
 src/vscode/      editor side effects
   anchors.ts     symbol → match → lines resolution
   spotlight.ts   dimming / highlight / inline-note decorations
-  tts.ts         pluggable TTS engines
+  tts.ts         engine selection + fallback (Kokoro / OS / command)
+  kokoroSetup.ts guided mlx-audio install
   exercise.ts    baseline snapshots + submission diffs
   panel.ts       sidebar webview host
 src/extension.ts controller: Session changes → spotlight, narration, panel; panel messages → Session

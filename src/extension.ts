@@ -2,6 +2,7 @@ import MarkdownIt from 'markdown-it';
 import * as vscode from 'vscode';
 import { McpHost, RunningMcpServer, startMcpServer } from './core/mcpServer';
 import {
+  Block,
   ExerciseBlock,
   NormalizedWalkthrough,
   QuizBlock,
@@ -16,7 +17,9 @@ import { ResolvedLocation, resolveLocation, toRelative, toUri, workspaceRoot } f
 import { ExerciseTracker } from './vscode/exercise';
 import { PanelMessage, WalkthroughPanel } from './vscode/panel';
 import { Spotlight } from './vscode/spotlight';
-import { TtsEngine, createTts, readTtsConfig, toSpeech } from './vscode/tts';
+import { EngineStatus } from './tts/kokoro';
+import { runKokoroSetup } from './vscode/kokoroSetup';
+import { TtsEngine, TtsEnv, createTts, kokoroAvailability, readTtsConfig, toSpeech } from './vscode/tts';
 
 const WALKTHROUGH_GLOB = '**/*.walkthrough.json';
 
@@ -48,13 +51,14 @@ class Controller implements vscode.Disposable, McpHost {
   private speaking = false;
   private lastWalkthrough?: NormalizedWalkthrough;
   private files: string[] = [];
+  private ttsStatus?: EngineStatus;
   private announced = new Set<string>();
   private bridge?: OpencodeBridge;
   /** The next walkthrough change comes from the learner opening a file (restore its opencode link). */
   private pendingUserLoad = false;
 
   constructor(private readonly ctx: vscode.ExtensionContext) {
-    this.tts = createTts(readTtsConfig(), (m) => this.log(m));
+    this.tts = createTts(readTtsConfig(), this.ttsEnv());
     this.panel = new WalkthroughPanel(ctx.extensionUri, (m) => void this.onPanelMessage(m).catch((e) => this.showError(e)));
     this.disposables.push(
       this.out,
@@ -65,9 +69,7 @@ class Controller implements vscode.Disposable, McpHost {
       }),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('nautilus.tts')) {
-          this.tts.stop();
-          this.tts = createTts(readTtsConfig(), (m) => this.log(m));
-          this.render();
+          this.recreateTts();
         }
         if (e.affectsConfiguration('nautilus.mcp')) {
           void this.restartMcp();
@@ -208,10 +210,12 @@ class Controller implements vscode.Disposable, McpHost {
 
     const wt = this.session.walkthrough;
     void vscode.commands.executeCommand('setContext', 'nautilus.active', !!wt);
-    if (wt !== this.lastWalkthrough) {
+    const wtChanged = wt !== this.lastWalkthrough;
+    if (wtChanged) {
       this.lastWalkthrough = wt;
       if (wt) {
         this.panel.reveal();
+        void this.maybeOfferKokoro();
       }
       // A link belongs to a walkthrough. Agent loads re-link right after (the
       // calling session claims it); learner loads restore the remembered link.
@@ -258,6 +262,87 @@ class Controller implements vscode.Disposable, McpHost {
     if (vscode.workspace.getConfiguration('nautilus.tts').get('autoplay', true)) {
       void this.speak();
     }
+    this.prefetchNarration(wtChanged);
+  }
+
+  /** Spoken text of a step's narration blocks. */
+  private narrationOf(step: { blocks: Block[] }, blockIndex?: number): string {
+    return step.blocks
+      .map((b, i) => (b.type === 'narrate' && (blockIndex === undefined || i === blockIndex) ? b.speech ?? toSpeech(b.text) : ''))
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  /**
+   * Synthesize upcoming narration in the background (engines that render to
+   * audio files, i.e. Kokoro) so moving forward plays instantly.
+   */
+  private prefetchNarration(wholeWalkthrough: boolean): void {
+    const tts = this.tts;
+    const mode = vscode.workspace.getConfiguration('nautilus.tts').get<'all' | 'next' | 'off'>('prefetch', 'all');
+    const wt = this.session.walkthrough;
+    const step = this.session.currentStep;
+    if (!tts.prefetch || mode === 'off' || !wt || !step) {
+      return;
+    }
+    const upcoming: typeof wt.steps = [];
+    // Next step on the path the learner is on, plus the side trips offered here.
+    try {
+      upcoming.push(wt.steps[this.session.resolveTarget('next')]);
+    } catch {
+      // at the end
+    }
+    upcoming.push(...wt.steps.filter((x) => x.detour && x.detour.from === step.id && x.id === this.session.detour(x.detour.id)?.stepIds[0]));
+    if (mode === 'all' && wholeWalkthrough) {
+      upcoming.push(...wt.steps);
+    }
+    for (const st of upcoming) {
+      const text = st && this.narrationOf(st);
+      if (text) {
+        tts.prefetch(text);
+      }
+    }
+  }
+
+  private ttsEnv(): TtsEnv {
+    return {
+      storageDir: this.ctx.globalStorageUri.fsPath,
+      log: (m) => this.log(m),
+      onStatus: (st) => {
+        this.ttsStatus = st;
+        this.render();
+      },
+    };
+  }
+
+  private recreateTts(): void {
+    const old = this.tts;
+    old.stop();
+    void old.dispose?.();
+    this.ttsStatus = undefined;
+    this.tts = createTts(readTtsConfig(), this.ttsEnv());
+    this.log(`Narration engine: ${this.tts.name}`);
+    this.render();
+  }
+
+  /** On a capable Mac without Kokoro, offer the setup once. */
+  private async maybeOfferKokoro(): Promise<void> {
+    const cfg = readTtsConfig();
+    if (cfg.engine !== 'auto' || this.ctx.globalState.get('nautilus.kokoroOffered')) {
+      return;
+    }
+    if (kokoroAvailability(cfg, this.ctx.globalStorageUri.fsPath) !== 'not-installed') {
+      return;
+    }
+    await this.ctx.globalState.update('nautilus.kokoroOffered', true);
+    const pick = await vscode.window.showInformationMessage(
+      'Nautilus can narrate with Kokoro, a natural-sounding voice model that runs locally on your Mac (via mlx-audio). Set it up now? It downloads a few hundred MB.',
+      'Set Up Kokoro',
+      'Not now',
+    );
+    if (pick === 'Set Up Kokoro') {
+      await vscode.commands.executeCommand('nautilus.setupKokoro');
+    }
   }
 
   private async resolve(loc: Parameters<typeof resolveLocation>[0], note?: string): Promise<LocState> {
@@ -280,10 +365,7 @@ class Controller implements vscode.Disposable, McpHost {
     if (!step) {
       return;
     }
-    const text = step.blocks
-      .map((b, i) => (b.type === 'narrate' && (blockIndex === undefined || i === blockIndex) ? b.speech ?? toSpeech(b.text) : ''))
-      .filter(Boolean)
-      .join('\n\n');
+    const text = this.narrationOf(step, blockIndex);
     if (!text) {
       return;
     }
@@ -322,6 +404,12 @@ class Controller implements vscode.Disposable, McpHost {
         link: this.bridge.link && { id: this.bridge.link.id, title: this.bridge.link.title, busy: this.bridge.link.busy },
       },
       tts: this.tts.name,
+      ttsStatus:
+        this.ttsStatus?.state === 'starting'
+          ? `Preparing the ${this.tts.name.split(' ')[0]} voice${this.ttsStatus.detail ? ` (${this.ttsStatus.detail})` : ''}…`
+          : this.ttsStatus?.state === 'error'
+            ? `Voice unavailable: ${this.ttsStatus.message.split('\n')[0]}`
+            : undefined,
       files: this.files,
     };
     if (!wt) {
@@ -645,6 +733,22 @@ class Controller implements vscode.Disposable, McpHost {
     reg('nautilus.restartMcp', () => this.restartMcp());
     reg('nautilus.showLog', () => this.out.show());
     reg('nautilus.linkSession', () => this.pickSession());
+    reg('nautilus.setupKokoro', async () => {
+      const ok = await runKokoroSetup(this.ctx.globalStorageUri.fsPath, (m) => this.log(m), () => this.out.show(true));
+      if (!ok) {
+        return;
+      }
+      const c = vscode.workspace.getConfiguration('nautilus.tts');
+      if (c.get('engine') !== 'auto' && c.get('engine') !== 'kokoro') {
+        await c.update('engine', 'kokoro', vscode.ConfigurationTarget.Global);
+      }
+      this.recreateTts(); // picks Kokoro now that it is installed
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'Nautilus: loading Kokoro (the first time downloads the model)…' },
+        () => this.tts.speak('Kokoro is ready. This is how your walkthroughs will sound.'),
+      );
+    });
+    reg('nautilus.pickVoice', () => this.pickVoice());
     reg('nautilus.setOpencodePassword', async () => {
       const pw = await vscode.window.showInputBox({
         prompt: 'Password of the opencode server set in "nautilus.opencode.url" (username "opencode"). Leave empty to clear.',
@@ -826,8 +930,51 @@ class Controller implements vscode.Disposable, McpHost {
     }
   }
 
+  private async pickVoice(): Promise<void> {
+    const tts = this.tts as TtsEngine & { preview?(text: string, voice: string): Promise<void> };
+    if (!tts.voices || !tts.preview) {
+      const setup = await vscode.window.showInformationMessage(
+        `The current narration engine (${tts.name}) has no voice list. Voice picking is available with Kokoro.`,
+        ...(kokoroAvailability(readTtsConfig(), this.ctx.globalStorageUri.fsPath) === 'not-installed' ? ['Set Up Kokoro'] : []),
+      );
+      if (setup) {
+        await vscode.commands.executeCommand('nautilus.setupKokoro');
+      }
+      return;
+    }
+    const voices = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: 'Nautilus: loading voices…' },
+      () => tts.voices!(),
+    );
+    const current = readTtsConfig().kokoro.voice;
+    const qp = vscode.window.createQuickPick<vscode.QuickPickItem & { voice: string }>();
+    qp.placeholder = 'Pick a narration voice (moving through the list plays a preview)';
+    qp.items = voices.map((v) => ({ label: v === current ? `$(check) ${v}` : v, description: describeVoice(v), voice: v }));
+    qp.activeItems = qp.items.filter((i) => i.voice === current);
+    let previewTimer: ReturnType<typeof setTimeout> | undefined;
+    qp.onDidChangeActive(([item]) => {
+      clearTimeout(previewTimer);
+      tts.stop();
+      if (item) {
+        previewTimer = setTimeout(() => void tts.preview!('This is how I would narrate your walkthroughs.', item.voice).catch(() => undefined), 350);
+      }
+    });
+    const picked = await new Promise<string | undefined>((resolve) => {
+      qp.onDidAccept(() => resolve(qp.selectedItems[0]?.voice));
+      qp.onDidHide(() => resolve(undefined));
+      qp.show();
+    });
+    clearTimeout(previewTimer);
+    tts.stop();
+    qp.dispose();
+    if (picked) {
+      await vscode.workspace.getConfiguration('nautilus.tts').update('kokoro.voice', picked, vscode.ConfigurationTarget.Global);
+    }
+  }
+
   dispose(): void {
     this.tts.stop();
+    void this.tts.dispose?.();
     void this.mcp?.close();
     void this.bridge?.stop();
     this.disposables.forEach((d) => d.dispose());
@@ -848,6 +995,15 @@ const SECRET_PASSWORD = 'nautilus.opencode.password';
 
 function linkKey(file: string): string {
   return `nautilus.link:${file}`;
+}
+
+/** Kokoro voice ids encode language and gender: af_heart = American English, female. */
+function describeVoice(id: string): string {
+  const lang: Record<string, string> = {
+    a: 'American English', b: 'British English', e: 'Spanish', f: 'French', h: 'Hindi', i: 'Italian', j: 'Japanese', p: 'Brazilian Portuguese', z: 'Mandarin',
+  };
+  const m = /^([a-z])([fm])_/.exec(id);
+  return m ? `${lang[m[1]] ?? m[1]} · ${m[2] === 'f' ? 'female' : 'male'}` : '';
 }
 
 function readPolicy(): NotifyPolicy {

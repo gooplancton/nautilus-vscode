@@ -5,25 +5,46 @@
  *    PowerShell, Linux `spd-say` / `espeak-ng` / `espeak`. Free and offline.
  *  - `command`: any shell command that reads the text on stdin, e.g. Piper:
  *    `piper --model en_US-amy-medium.onnx --output-raw | aplay -r 22050 -f S16_LE -t raw -`
+ *  - `kokoro`: Kokoro-82M via mlx-audio on Apple Silicon (managed install),
+ *    or any OpenAI-compatible speech server (`nautilus.tts.kokoro.serverUrl`).
+ *    Falls back to the OS voice if it fails.
  *  - `off`.
  *
  * Add a cloud engine by implementing `TtsEngine` and registering it in `createTts`.
  */
 import { ChildProcess, spawn, spawnSync } from 'node:child_process';
 import * as vscode from 'vscode';
+import { DEFAULT_KOKORO_MODEL, DEFAULT_KOKORO_VOICE, EngineStatus, ExternalServer, KokoroEngine, ManagedServer, systemPlayer } from '../tts/kokoro';
+import { isKokoroInstalled, kokoroPaths, kokoroSupported } from '../tts/setup';
+
+export { toSpeech } from '../core/speech';
 
 export interface TtsEngine {
   readonly name: string;
   /** Resolves when speech finishes or is stopped. */
   speak(text: string): Promise<void>;
   stop(): void;
+  /** Prepare audio ahead of time (engines that synthesize to files). */
+  prefetch?(text: string): void;
+  /** Voices offered by the engine, for the picker. */
+  voices?(): Promise<string[]>;
+  readonly status?: EngineStatus;
+  dispose?(): Promise<void>;
 }
 
-interface TtsConfig {
-  engine: 'auto' | 'os' | 'command' | 'off';
+export interface TtsConfig {
+  engine: 'auto' | 'kokoro' | 'os' | 'command' | 'off';
   command: string;
   voice: string;
   rate: number;
+  kokoro: { voice: string; model: string; langCode: string; serverUrl: string };
+}
+
+export interface TtsEnv {
+  /** Extension global storage (venv, audio cache). */
+  storageDir: string;
+  log(message: string): void;
+  onStatus?(status: EngineStatus): void;
 }
 
 export function readTtsConfig(): TtsConfig {
@@ -33,12 +54,39 @@ export function readTtsConfig(): TtsConfig {
     command: c.get('command', ''),
     voice: c.get('voice', ''),
     rate: c.get('rate', 1),
+    kokoro: {
+      voice: c.get('kokoro.voice', DEFAULT_KOKORO_VOICE),
+      model: c.get('kokoro.model', DEFAULT_KOKORO_MODEL),
+      langCode: c.get('kokoro.langCode', 'a'),
+      serverUrl: c.get('kokoro.serverUrl', ''),
+    },
   };
 }
 
-export function createTts(cfg: TtsConfig, log: (m: string) => void): TtsEngine {
+/** Which engine `auto` resolves to, and whether Kokoro is usable. */
+export function kokoroAvailability(cfg: TtsConfig, storageDir: string): 'server' | 'installed' | 'not-installed' | 'unsupported' {
+  if (cfg.kokoro.serverUrl) {
+    return 'server';
+  }
+  if (!kokoroSupported().ok) {
+    return 'unsupported';
+  }
+  return isKokoroInstalled(kokoroPaths(storageDir)) ? 'installed' : 'not-installed';
+}
+
+export function createTts(cfg: TtsConfig, env: TtsEnv): TtsEngine {
+  const log = env.log;
   if (cfg.engine === 'off') {
     return new SilentTts('off');
+  }
+  const kokoro = kokoroAvailability(cfg, env.storageDir);
+  const wantKokoro = cfg.engine === 'kokoro' || (cfg.engine === 'auto' && (kokoro === 'server' || kokoro === 'installed'));
+  if (wantKokoro) {
+    if (kokoro === 'server' || kokoro === 'installed') {
+      return new FallbackTts(makeKokoro(cfg, env), () => createTts({ ...cfg, engine: 'os' }, env), log);
+    }
+    log(`Kokoro selected but ${kokoro === 'unsupported' ? kokoroSupported().reason : 'not set up yet (run "Nautilus: Set Up Kokoro Voice")'}; using the OS voice.`);
+    return createTts({ ...cfg, engine: 'os' }, env);
   }
   if (cfg.engine === 'command' || (cfg.engine === 'auto' && cfg.command)) {
     if (!cfg.command) {
@@ -94,6 +142,82 @@ function has(bin: string): boolean {
   return spawnSync('sh', ['-c', `command -v ${bin}`]).status === 0;
 }
 
+function makeKokoro(cfg: TtsConfig, env: TtsEnv): KokoroEngine & { dispose(): Promise<void> } {
+  const paths = kokoroPaths(env.storageDir);
+  const server = cfg.kokoro.serverUrl
+    ? new ExternalServer(cfg.kokoro.serverUrl)
+    : new ManagedServer({ exe: paths.server, cwd: paths.root, model: cfg.kokoro.model, log: env.log, onStatus: env.onStatus });
+  const engine = new KokoroEngine({
+    server,
+    model: cfg.kokoro.model,
+    voice: cfg.kokoro.voice,
+    speed: cfg.rate,
+    langCode: cfg.kokoro.langCode,
+    cacheDir: paths.cache,
+    play: systemPlayer(),
+    log: env.log,
+    onStatus: env.onStatus,
+  });
+  return Object.assign(engine, { dispose: () => server.dispose() });
+}
+
+/** Kokoro with the OS voice as a safety net: narration never goes silent. */
+class FallbackTts implements TtsEngine {
+  private fallback?: TtsEngine;
+  private warned = false;
+
+  constructor(
+    private readonly primary: KokoroEngine & { dispose(): Promise<void> },
+    private readonly makeFallback: () => TtsEngine,
+    private readonly log: (m: string) => void,
+  ) {}
+
+  get name(): string {
+    return this.primary.name;
+  }
+  get status(): EngineStatus {
+    return this.primary.status;
+  }
+
+  async speak(text: string): Promise<void> {
+    try {
+      await this.primary.speak(text);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log(`Kokoro failed, using the OS voice: ${msg}`);
+      if (!this.warned) {
+        this.warned = true;
+        void vscode.window.showWarningMessage(`Nautilus: Kokoro narration failed (${msg.split('\n')[0]}). Using the system voice for now; see "Nautilus: Show Log".`);
+      }
+      this.fallback ??= this.makeFallback();
+      await this.fallback.speak(text);
+    }
+  }
+
+  stop(): void {
+    this.primary.stop();
+    this.fallback?.stop();
+  }
+
+  prefetch(text: string): void {
+    this.primary.prefetch(text);
+  }
+
+  voices(): Promise<string[]> {
+    return this.primary.voices();
+  }
+
+  /** Speak with another voice (voice picker preview). */
+  preview(text: string, voice: string): Promise<void> {
+    return this.primary.speak(text, voice);
+  }
+
+  async dispose(): Promise<void> {
+    this.stop();
+    await this.primary.dispose();
+  }
+}
+
 class SilentTts implements TtsEngine {
   constructor(readonly name: string) {}
   async speak(): Promise<void> {}
@@ -143,19 +267,4 @@ class ProcessTts implements TtsEngine {
       this.onStop?.();
     }
   }
-}
-
-/** Turn Markdown into something pleasant to listen to. */
-export function toSpeech(markdown: string): string {
-  return markdown
-    .replace(/```[\s\S]*?```/g, ' (see the code block) ')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-    .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/(\*\*|__|\*|_|~~)(.+?)\1/g, '$2')
-    .replace(/<[^>]+>/g, '')
-    .replace(/\s+\n/g, '\n')
-    .trim();
 }

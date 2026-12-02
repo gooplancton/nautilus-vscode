@@ -2,7 +2,7 @@
   "name": "nautilus-walkthroughs",
   "displayName": "Nautilus \u2014 Interactive Code Walkthroughs",
   "description": "Agent-authored, interactive walkthroughs of your codebase: spotlight, narration, quizzes and exercises. Agents can drive and edit them live over MCP.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "nautilus",
   "repository": {
     "type": "git",
@@ -121,6 +121,16 @@
         "command": "nautilus.setOpencodePassword",
         "title": "Set opencode Server Password",
         "category": "Nautilus"
+      },
+      {
+        "command": "nautilus.setupKokoro",
+        "title": "Set Up Kokoro Voice (mlx-audio)",
+        "category": "Nautilus"
+      },
+      {
+        "command": "nautilus.pickVoice",
+        "title": "Pick Narration Voice",
+        "category": "Nautilus"
       }
     ],
     "menus": {
@@ -191,40 +201,105 @@
           "type": "string",
           "enum": [
             "auto",
+            "kokoro",
             "os",
             "command",
             "off"
           ],
           "default": "auto",
           "markdownEnumDescriptions": [
-            "Use `nautilus.tts.command` if set, otherwise the OS voice.",
+            "Kokoro if it is set up (Apple Silicon) or `nautilus.tts.kokoro.serverUrl` is set; else `nautilus.tts.command` if set; else the OS voice.",
+            "Kokoro-82M via mlx-audio (run **Nautilus: Set Up Kokoro Voice**) or the server in `nautilus.tts.kokoro.serverUrl`. Falls back to the OS voice on errors.",
             "OS voice: macOS `say`, Windows SAPI, Linux `spd-say`/`espeak-ng`/`espeak`.",
             "Run `nautilus.tts.command` with the text on stdin.",
             "No speech; narration is text-only."
           ],
           "description": "Text-to-speech engine for narration."
         },
-        "nautilus.tts.command": {
+        "nautilus.tts.kokoro.voice": {
           "type": "string",
-          "default": "",
-          "markdownDescription": "Shell command that speaks text read from **stdin**, e.g. Piper: `piper --model ~/voices/en_US-amy-medium.onnx --output-raw | aplay -r 22050 -f S16_LE -t raw -`"
+          "default": "af_heart",
+          "markdownDescription": "Kokoro voice, e.g. `af_heart`, `af_bella`, `am_michael`, `bf_emma`, `bm_george` (first letter: language, second: gender). Use **Nautilus: Pick Narration Voice** to preview them."
         },
-        "nautilus.tts.voice": {
+        "nautilus.tts.kokoro.model": {
+          "type": "string",
+          "default": "mlx-community/Kokoro-82M-bf16",
+          "enum": [
+            "mlx-community/Kokoro-82M-bf16",
+            "mlx-community/Kokoro-82M-8bit",
+            "mlx-community/Kokoro-82M-6bit",
+            "mlx-community/Kokoro-82M-4bit"
+          ],
+          "description": "Kokoro checkpoint. bf16 sounds best; quantized variants use less memory."
+        },
+        "nautilus.tts.kokoro.langCode": {
+          "type": "string",
+          "default": "a",
+          "enum": [
+            "a",
+            "b",
+            "e",
+            "f",
+            "h",
+            "i",
+            "j",
+            "p",
+            "z"
+          ],
+          "enumDescriptions": [
+            "American English",
+            "British English",
+            "Spanish",
+            "French",
+            "Hindi",
+            "Italian",
+            "Japanese",
+            "Brazilian Portuguese",
+            "Mandarin"
+          ],
+          "description": "Kokoro language (should match the voice's first letter)."
+        },
+        "nautilus.tts.kokoro.serverUrl": {
           "type": "string",
           "default": "",
-          "description": "Voice name passed to the OS engine (e.g. 'Samantha' on macOS, 'en-us' for espeak)."
+          "markdownDescription": "Use an existing OpenAI-compatible speech server instead of the managed mlx-audio (e.g. `http://127.0.0.1:8000` for `mlx_audio.server`, or Kokoro-FastAPI). Leave empty to let Nautilus run its own."
+        },
+        "nautilus.tts.prefetch": {
+          "type": "string",
+          "enum": [
+            "all",
+            "next",
+            "off"
+          ],
+          "default": "all",
+          "enumDescriptions": [
+            "Render the whole walkthrough's narration in the background when it opens",
+            "Render the next step (and side trips offered here) while you read",
+            "Only synthesize when speaking"
+          ],
+          "description": "Pre-render narration audio (Kokoro) so steps start speaking instantly."
         },
         "nautilus.tts.rate": {
           "type": "number",
           "default": 1,
           "minimum": 0.5,
           "maximum": 2,
-          "description": "Speech rate multiplier."
+          "description": "Speech rate multiplier (also Kokoro's speed)."
         },
         "nautilus.tts.autoplay": {
           "type": "boolean",
           "default": true,
           "description": "Read narration aloud automatically when a step opens."
+        },
+        "nautilus.tts.voice": {
+          "type": "string",
+          "default": "",
+          "description": "Voice name for the OS engine (e.g. 'Samantha' on macOS, 'en-us' for espeak). Kokoro uses nautilus.tts.kokoro.voice."
+        },
+        "nautilus.tts.command": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Shell command that speaks text read from **stdin**, e.g. Piper: `piper --model ~/voices/en_US-amy-medium.onnx --output-raw | aplay -r 22050 -f S16_LE -t raw -`"
         },
         "nautilus.mcp.enabled": {
           "type": "boolean",

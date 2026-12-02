@@ -178,6 +178,7 @@
       blocks,
       d && !d.kept && d.position === d.count ? keepView(d) : null,
       nav,
+      m.ttsStatus ? h('div', { class: 'muted small tts-status' }, `🔊 ${m.ttsStatus}`) : null,
       offersView(m),
       questionsView(m),
     );
