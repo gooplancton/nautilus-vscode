@@ -14,18 +14,34 @@
  */
 import { ChildProcess, spawn, spawnSync } from 'node:child_process';
 import * as vscode from 'vscode';
-import { DEFAULT_KOKORO_MODEL, DEFAULT_KOKORO_VOICE, EngineStatus, ExternalServer, KokoroEngine, ManagedServer, systemPlayer } from '../tts/kokoro';
+import {
+  DEFAULT_KOKORO_MODEL,
+  DEFAULT_KOKORO_VOICE,
+  EngineStatus,
+  ExternalServer,
+  KokoroEngine,
+  ManagedServer,
+  SpeakOptions,
+  SpeechInput,
+  systemPlayer,
+  toSentences,
+} from '../tts/kokoro';
 import { isKokoroInstalled, kokoroPaths, kokoroSupported } from '../tts/setup';
 
 export { toSpeech } from '../core/speech';
 
+export type { SpeakOptions, SpeechInput } from '../tts/kokoro';
+
 export interface TtsEngine {
   readonly name: string;
-  /** Resolves when speech finishes or is stopped. */
-  speak(text: string): Promise<void>;
+  /**
+   * Speak a string or pre-split sentences. Resolves when speech finishes or is
+   * stopped. `opts.onSegment(i)` fires as sentence i starts (subtitles).
+   */
+  speak(input: SpeechInput, opts?: SpeakOptions): Promise<void>;
   stop(): void;
   /** Prepare audio ahead of time (engines that synthesize to files). */
-  prefetch?(text: string): void;
+  prefetch?(input: SpeechInput): void;
   /** Voices offered by the engine, for the picker. */
   voices?(): Promise<string[]>;
   readonly status?: EngineStatus;
@@ -179,9 +195,9 @@ class FallbackTts implements TtsEngine {
     return this.primary.status;
   }
 
-  async speak(text: string): Promise<void> {
+  async speak(text: SpeechInput, opts: SpeakOptions = {}): Promise<void> {
     try {
-      await this.primary.speak(text);
+      await this.primary.speak(text, opts);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.log(`Kokoro failed, using the OS voice: ${msg}`);
@@ -190,7 +206,7 @@ class FallbackTts implements TtsEngine {
         void vscode.window.showWarningMessage(`Nautilus: Kokoro narration failed (${msg.split('\n')[0]}). Using the system voice for now; see "Nautilus: Show Log".`);
       }
       this.fallback ??= this.makeFallback();
-      await this.fallback.speak(text);
+      await this.fallback.speak(text, { onSegment: opts.onSegment });
     }
   }
 
@@ -199,7 +215,7 @@ class FallbackTts implements TtsEngine {
     this.fallback?.stop();
   }
 
-  prefetch(text: string): void {
+  prefetch(text: SpeechInput): void {
     this.primary.prefetch(text);
   }
 
@@ -209,7 +225,7 @@ class FallbackTts implements TtsEngine {
 
   /** Speak with another voice (voice picker preview). */
   preview(text: string, voice: string): Promise<void> {
-    return this.primary.speak(text, voice);
+    return this.primary.speak(text, { voice });
   }
 
   async dispose(): Promise<void> {
@@ -227,6 +243,7 @@ class SilentTts implements TtsEngine {
 /** Runs one process per utterance; text goes to stdin (no shell injection) or as an argv entry. */
 class ProcessTts implements TtsEngine {
   private current?: ChildProcess;
+  private token = 0;
 
   constructor(
     readonly name: string,
@@ -235,8 +252,21 @@ class ProcessTts implements TtsEngine {
     private readonly onStop?: () => void,
   ) {}
 
-  speak(text: string): Promise<void> {
+  /** One process per sentence, so subtitle boundaries are exact. */
+  async speak(input: SpeechInput, opts: SpeakOptions = {}): Promise<void> {
     this.stop();
+    const token = ++this.token;
+    const sentences = toSentences(input);
+    for (const [i, sentence] of sentences.entries()) {
+      opts.onSegment?.(i);
+      await this.speakOne(sentence);
+      if (token !== this.token) {
+        return;
+      }
+    }
+  }
+
+  private speakOne(text: string): Promise<void> {
     return new Promise((resolve) => {
       let proc: ChildProcess;
       try {
@@ -261,6 +291,7 @@ class ProcessTts implements TtsEngine {
   }
 
   stop(): void {
+    this.token++;
     if (this.current) {
       this.current.kill();
       this.current = undefined;

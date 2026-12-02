@@ -63,6 +63,8 @@ How it runs:
 - Identifiers in backticks are read the way a person would: `` `OrderService.submit()` `` → "Order Service dot submit", `` `src/api/checkout.ts` `` → "checkout dot ts". A `speech` field on a narrate block still overrides everything.
 - If Kokoro fails, that narration falls back to the OS voice with a one-time warning, so narration is never silent.
 
+**Subtitles.** While narration plays, the sentence being spoken is highlighted in the walkthrough panel and shown, large, in a **subtitle bar** in VS Code's bottom panel, right under the code it's about. It opens once per walkthrough; **Nautilus: Show Subtitles** brings it back. Captions show the written form (`OrderService.submit()`), not the spoken one. Timing is per sentence. With Kokoro, each audio chunk's real length is read from its WAV header and its sentences are spread across it. The OS voices speak one sentence at a time, so their boundaries are exact. Settings: `nautilus.subtitles.enabled`, `nautilus.subtitles.autoReveal`, `nautilus.subtitles.fontSize`. Narration written as prose (no lists or code blocks) gets the in-panel highlight; other narration still gets the subtitle bar.
+
 Settings: `nautilus.tts.kokoro.voice`, `nautilus.tts.kokoro.model` (bf16, or 8/6/4-bit quantized), `nautilus.tts.kokoro.langCode`, `nautilus.tts.rate` (speed), `nautilus.tts.prefetch` (`all` / `next` / `off`). To use a speech server you already run (your own `mlx_audio.server`, or [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) on another machine), set `nautilus.tts.kokoro.serverUrl`. Any OpenAI-compatible `/v1/audio/speech` endpoint works.
 
 Other engines: `nautilus.tts.engine` can also be `os` (macOS `say`, Windows SAPI, Linux `spd-say`/`espeak-ng`), `command` (any command that reads text on stdin, e.g. [Piper](https://github.com/rhasspy/piper)), or `off`. Cloud engines plug in by implementing `TtsEngine` in `src/vscode/tts.ts`.
@@ -126,7 +128,7 @@ Over plain MCP the server can't push, so learner actions are queued for `wait_fo
 
 ## Commands & keys
 
-**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Set opencode Server Password**, **Copy MCP Config**, **Install Authoring Skill**, **Restart MCP Server**, **Show Log**.
+**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Show Subtitles**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Set opencode Server Password**, **Copy MCP Config**, **Install Authoring Skill**, **Restart MCP Server**, **Show Log**.
 
 ## Architecture
 
@@ -153,6 +155,7 @@ src/vscode/      editor side effects
   kokoroSetup.ts guided mlx-audio install
   exercise.ts    baseline snapshots + submission diffs
   panel.ts       sidebar webview host
+  subtitles.ts   bottom-panel subtitle bar
 src/extension.ts controller: Session changes → spotlight, narration, panel; panel messages → Session
 media/           webview UI (dependency-free JS + CSS using VS Code theme variables)
 skills/          SKILL.md for agents

@@ -65,6 +65,7 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
 
 - **Narration is spoken**, by a natural neural voice (Kokoro), so write it like a senior colleague talking at your desk: 2–5 conversational sentences per block. Explain *why*, not just *what*. Short sentences help: playback starts after the first one.
   - Identifiers in backticks are read naturally (`` `OrderService.submit()` `` → "Order Service dot submit"). Still, keep code out of the spoken text where you can: say "the submit method on the order service" rather than reading a signature aloud.
+  - Narration is subtitled sentence by sentence: keep it as prose (no lists or code blocks inside a narrate block; put those in a `markdown` block) and keep sentences short, so the captions are readable.
   - Add a plain `speech` version when `text` has code blocks, tables, symbols or abbreviations that should be expanded (e.g. "`CRUD` via `PUT /orders/:id`" → speech "updates go through a PUT on the order's URL").
 - **Connect to action.** Say what this means for someone implementing a feature: "If you add a new payment method, this switch is the only place you need to touch."
 - **Quizzes test understanding**, not trivia: "where would you add…", "what happens if…", "why does X go through Y". Give plausible distractors, and give every option an `explain` that teaches something.

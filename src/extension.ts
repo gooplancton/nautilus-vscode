@@ -18,8 +18,10 @@ import { ExerciseTracker } from './vscode/exercise';
 import { PanelMessage, WalkthroughPanel } from './vscode/panel';
 import { Spotlight } from './vscode/spotlight';
 import { EngineStatus } from './tts/kokoro';
+import { NarrationPlan, narrationSegments } from './core/speech';
 import { runKokoroSetup } from './vscode/kokoroSetup';
-import { TtsEngine, TtsEnv, createTts, kokoroAvailability, readTtsConfig, toSpeech } from './vscode/tts';
+import { SubtitlesView } from './vscode/subtitles';
+import { TtsEngine, TtsEnv, createTts, kokoroAvailability, readTtsConfig } from './vscode/tts';
 
 const WALKTHROUGH_GLOB = '**/*.walkthrough.json';
 
@@ -51,6 +53,7 @@ class Controller implements vscode.Disposable, McpHost {
   private speaking = false;
   private lastWalkthrough?: NormalizedWalkthrough;
   private files: string[] = [];
+  private readonly subtitles = new SubtitlesView();
   private ttsStatus?: EngineStatus;
   private announced = new Set<string>();
   private bridge?: OpencodeBridge;
@@ -65,6 +68,9 @@ class Controller implements vscode.Disposable, McpHost {
       this.spotlight,
       this.status,
       vscode.window.registerWebviewViewProvider(WalkthroughPanel.viewId, this.panel, {
+        webviewOptions: { retainContextWhenHidden: true },
+      }),
+      vscode.window.registerWebviewViewProvider(SubtitlesView.viewId, this.subtitles, {
         webviewOptions: { retainContextWhenHidden: true },
       }),
       vscode.workspace.onDidChangeConfiguration((e) => {
@@ -205,6 +211,7 @@ class Controller implements vscode.Disposable, McpHost {
     const token = ++this.activation;
     this.tts.stop();
     this.speaking = false;
+    this.showCaption(undefined);
     this.spotlight.clear();
     this.locs.clear();
 
@@ -266,11 +273,25 @@ class Controller implements vscode.Disposable, McpHost {
   }
 
   /** Spoken text of a step's narration blocks. */
-  private narrationOf(step: { blocks: Block[] }, blockIndex?: number): string {
-    return step.blocks
-      .map((b, i) => (b.type === 'narrate' && (blockIndex === undefined || i === blockIndex) ? b.speech ?? toSpeech(b.text) : ''))
-      .filter(Boolean)
-      .join('\n\n');
+  /** Narration plans per narrate block (cached per block object). */
+  private plans = new WeakMap<object, NarrationPlan>();
+
+  private planOf(b: Block & { type: 'narrate' }): NarrationPlan {
+    let p = this.plans.get(b);
+    if (!p) {
+      p = narrationSegments(b.text, b.speech);
+      this.plans.set(b, p);
+    }
+    return p;
+  }
+
+  /** Every sentence of a step's narration, with where it is displayed. */
+  private narrationOf(step: { blocks: Block[] }, blockIndex?: number) {
+    return step.blocks.flatMap((b, block) =>
+      b.type === 'narrate' && (blockIndex === undefined || block === blockIndex)
+        ? this.planOf(b).segments.map((seg, local) => ({ ...seg, block, local }))
+        : [],
+    );
   }
 
   /**
@@ -297,9 +318,9 @@ class Controller implements vscode.Disposable, McpHost {
       upcoming.push(...wt.steps);
     }
     for (const st of upcoming) {
-      const text = st && this.narrationOf(st);
-      if (text) {
-        tts.prefetch(text);
+      const sentences = st ? this.narrationOf(st).map((x) => x.speech) : [];
+      if (sentences.length) {
+        tts.prefetch(sentences);
       }
     }
   }
@@ -365,23 +386,53 @@ class Controller implements vscode.Disposable, McpHost {
     if (!step) {
       return;
     }
-    const text = this.narrationOf(step, blockIndex);
-    if (!text) {
+    const segs = this.narrationOf(step, blockIndex);
+    if (!segs.length) {
       return;
     }
     const token = this.activation;
     this.speaking = true;
     this.render();
-    await this.tts.speak(text);
-    if (token === this.activation) {
-      this.speaking = false;
-      this.render();
+    const subtitles = vscode.workspace.getConfiguration('nautilus.subtitles');
+    const captions = subtitles.get('enabled', true) && this.tts.name !== 'off';
+    if (captions && subtitles.get('autoReveal', true)) {
+      void this.subtitles.revealOnce(this.session.walkthrough);
     }
+    try {
+      await this.tts.speak(
+        segs.map((x) => x.speech),
+        {
+          onSegment: (i) => {
+            if (captions && token === this.activation && segs[i]) {
+              this.showCaption(step.title, segs[i]);
+            }
+          },
+        },
+      );
+    } finally {
+      if (token === this.activation) {
+        this.speaking = false;
+        this.showCaption(undefined);
+        this.render();
+      }
+    }
+  }
+
+  /** Subtitle bar + sentence highlight in the panel. */
+  private showCaption(context: string | undefined, seg?: { caption: string; block: number; local: number }): void {
+    if (!seg) {
+      this.subtitles.show(undefined);
+      this.panel.post({ kind: 'caption', caption: null });
+      return;
+    }
+    this.subtitles.show({ html: this.md.renderInline(seg.caption), context });
+    this.panel.post({ kind: 'caption', caption: { block: seg.block, seg: seg.local } });
   }
 
   private stopSpeaking(): void {
     this.tts.stop();
     this.speaking = false;
+    this.showCaption(undefined);
     this.render();
   }
 
@@ -455,7 +506,13 @@ class Controller implements vscode.Disposable, McpHost {
         detour: step.detour && this.detourModel(step.detour.id),
         blocks: step.blocks.map((b, index) => {
           switch (b.type) {
-            case 'narrate':
+            case 'narrate': {
+              // Prose narration is rendered sentence by sentence so the one being spoken can be highlighted.
+              const plan = this.planOf(b);
+              return plan.inline
+                ? { type: 'narrate', index, segments: plan.segments.map((x) => ({ html: ri(x.caption), paragraph: x.paragraph })) }
+                : { type: 'narrate', index, html: r(b.text) };
+            }
             case 'markdown':
               return { type: b.type, index, html: r(b.text) };
             case 'spotlight':
@@ -749,6 +806,7 @@ class Controller implements vscode.Disposable, McpHost {
       );
     });
     reg('nautilus.pickVoice', () => this.pickVoice());
+    reg('nautilus.showSubtitles', () => vscode.commands.executeCommand(`${SubtitlesView.viewId}.focus`));
     reg('nautilus.setOpencodePassword', async () => {
       const pw = await vscode.window.showInputBox({
         prompt: 'Password of the opencode server set in "nautilus.opencode.url" (username "opencode"). Leave empty to clear.',

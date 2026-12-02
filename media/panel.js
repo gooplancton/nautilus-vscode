@@ -28,7 +28,7 @@
       else if (k === 'value') /** @type {any} */ (el).value = v;
       else el.setAttribute(k, v === true ? '' : String(v));
     }
-    for (const c of children.flat()) {
+    for (const c of children.flat(Infinity)) {
       if (c === undefined || c === null || c === false) continue;
       el.append(c instanceof Node ? c : document.createTextNode(String(c)));
     }
@@ -245,7 +245,15 @@
   function blockView(b, step, m) {
     switch (b.type) {
       case 'narrate':
-        return h('section', { class: 'block narrate' }, md(b.html));
+        if (!b.segments) return h('section', { class: 'block narrate' }, md(b.html));
+        // Sentence spans, so the one being spoken can be highlighted.
+        return h(
+          'section',
+          { class: 'block narrate md' },
+          paragraphsOf(b.segments).map((para) =>
+            h('p', {}, para.map(({ seg, i }) => [h('span', { class: 'seg', 'data-block': b.index, 'data-seg': i, html: seg.html }), ' '])),
+          ),
+        );
       case 'markdown':
         return h('section', { class: 'block' }, md(b.html));
       case 'spotlight':
@@ -278,6 +286,16 @@
       default:
         return h('section', { class: 'block muted' }, `Unknown block type ${b.type}`);
     }
+  }
+
+  /** Group segments into paragraphs (each keeps its index within the block). */
+  function paragraphsOf(segments) {
+    const out = [];
+    segments.forEach((seg, i) => {
+      if (seg.paragraph || !out.length) out.push([]);
+      out[out.length - 1].push({ seg, i });
+    });
+    return out;
   }
 
   function quizView(b, step, m) {
@@ -452,8 +470,27 @@
     }
   });
 
+  /** Sentence currently being narrated: { block, seg } or null. */
+  let caption = null;
+  function applyCaption() {
+    for (const el of document.querySelectorAll('.seg.speaking')) el.classList.remove('speaking');
+    if (!caption) return;
+    const el = document.querySelector(`.seg[data-block="${caption.block}"][data-seg="${caption.seg}"]`);
+    if (el) {
+      el.classList.add('speaking');
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }
+
   window.addEventListener('message', (e) => {
-    if (e.data?.kind === 'model') render(e.data.model);
+    if (e.data?.kind === 'model') {
+      render(e.data.model);
+      applyCaption();
+    }
+    if (e.data?.kind === 'caption') {
+      caption = e.data.caption;
+      applyCaption();
+    }
     if (e.data?.kind === 'clearDrafts') {
       for (const k of Object.keys(drafts)) delete drafts[k];
       saveDrafts();

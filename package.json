@@ -34,6 +34,13 @@
           "title": "Nautilus",
           "icon": "media/nautilus.svg"
         }
+      ],
+      "panel": [
+        {
+          "id": "nautilus-subtitles",
+          "title": "Nautilus Subtitles",
+          "icon": "media/nautilus.svg"
+        }
       ]
     },
     "views": {
@@ -42,6 +49,13 @@
           "type": "webview",
           "id": "nautilus.player",
           "name": "Walkthrough"
+        }
+      ],
+      "nautilus-subtitles": [
+        {
+          "type": "webview",
+          "id": "nautilus.subtitles",
+          "name": "Subtitles"
         }
       ]
     },
@@ -130,6 +144,11 @@
       {
         "command": "nautilus.pickVoice",
         "title": "Pick Narration Voice",
+        "category": "Nautilus"
+      },
+      {
+        "command": "nautilus.showSubtitles",
+        "title": "Show Subtitles",
         "category": "Nautilus"
       }
     ],
@@ -404,6 +423,23 @@
             "walkthrough_loaded": "context",
             "walkthrough_finished": "wake"
           }
+        },
+        "nautilus.subtitles.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show subtitles while narration plays: the current sentence in the bottom-panel subtitle bar, highlighted in the walkthrough panel."
+        },
+        "nautilus.subtitles.autoReveal": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open the subtitle bar (bottom panel) when a walkthrough starts narrating. Once per walkthrough; if you close it, it stays closed."
+        },
+        "nautilus.subtitles.fontSize": {
+          "type": "number",
+          "default": 20,
+          "minimum": 10,
+          "maximum": 48,
+          "description": "Font size of the subtitle bar, in pixels."
         }
       }
     }

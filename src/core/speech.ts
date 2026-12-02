@@ -33,9 +33,9 @@ export function toSpeech(markdown: string): string {
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/`([^`]+)`/g, (_m, code: string) => speakIdentifier(code))
-    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-    .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/^\s*\|.*\|\s*$/gm, '') // tables don't read well
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
+    .replace(/^[ \t]*[-*+][ \t]+/gm, '')
+    .replace(/^[ \t]*\|.*\|[ \t]*$/gm, '') // tables don't read well
     .replace(/(\*\*|__|\*|_|~~)(.+?)\1/g, '$2')
     .replace(/<[^>]+>/g, '')
     .replace(/[ \t]+\n/g, '\n')
@@ -44,29 +44,103 @@ export function toSpeech(markdown: string): string {
     .trim();
 }
 
-/**
- * Split text into chunks at sentence boundaries. The first chunk is kept
- * short (one sentence) so playback starts quickly; later chunks group
- * sentences up to `max` characters.
- */
-export function splitForSpeech(text: string, max = 320): string[] {
-  const sentences = text
+/** Max characters per sentence segment / synthesis chunk. */
+export const MAX_CHUNK = 320;
+
+/** Split text into sentences (overlong ones are cut at commas/spaces). */
+export function splitSentences(text: string, max = MAX_CHUNK): string[] {
+  return text
     .replace(/\s+/g, ' ')
     .trim()
-    .split(/(?<=[.!?…])\s+(?=["'“(]?[A-Z0-9])/)
+    .split(/(?<=[.!?…])\s+(?=["'“(`*_]?[A-Z0-9`])/)
     .flatMap((s) => (s.length > max ? hardSplit(s, max) : [s]))
     .filter((s) => s.trim().length > 0);
-  const chunks: string[] = [];
-  for (const s of sentences) {
-    const last = chunks.length - 1;
-    // Chunk 0 stays a single sentence; later chunks accumulate up to `max`.
-    if (last >= 1 && chunks[last].length + s.length + 1 <= max) {
-      chunks[last] += ` ${s}`;
+}
+
+export interface Chunk {
+  text: string;
+  /** Indices of the sentences in this chunk. */
+  sentences: number[];
+}
+
+/**
+ * Group sentences into synthesis chunks. Chunk 0 is a single sentence so
+ * playback starts quickly; later chunks accumulate up to `max` characters.
+ */
+export function groupChunks(sentences: string[], max = MAX_CHUNK): Chunk[] {
+  const chunks: Chunk[] = [];
+  sentences.forEach((s, i) => {
+    const last = chunks[chunks.length - 1];
+    if (chunks.length >= 2 && last.text.length + s.length + 1 <= max) {
+      last.text += ` ${s}`;
+      last.sentences.push(i);
     } else {
-      chunks.push(s);
+      chunks.push({ text: s, sentences: [i] });
     }
-  }
+  });
   return chunks;
+}
+
+/** Chunk texts for `text` (sentence split + grouping). */
+export function splitForSpeech(text: string, max = MAX_CHUNK): string[] {
+  return groupChunks(splitSentences(text, max), max).map((c) => c.text);
+}
+
+/**
+ * One subtitle line and what is actually said for it. Captions keep inline
+ * Markdown (e.g. `code`) for display; speech is the speakable version.
+ */
+export interface Segment {
+  caption: string;
+  speech: string;
+  /** First sentence of a paragraph. */
+  paragraph: boolean;
+}
+
+export interface NarrationPlan {
+  segments: Segment[];
+  /**
+   * The captions reconstruct the displayed text (prose only), so the panel can
+   * render it sentence by sentence and highlight the one being spoken.
+   */
+  inline: boolean;
+}
+
+/** Markdown that doesn't survive being cut into sentences. */
+const BLOCK_SYNTAX = /```|^\s{0,3}(#{1,6}\s|[-*+]\s|\d+\.\s|>|\|)|!\[/m;
+
+/**
+ * Split a narration block into synchronized caption/speech segments.
+ * With a `speech` override, the captions are the override's sentences.
+ */
+export function narrationSegments(text: string, speech?: string): NarrationPlan {
+  if (speech?.trim()) {
+    return {
+      inline: false,
+      segments: paragraphs(speech).flatMap((p) => splitSentences(p).map((s, i) => ({ caption: s, speech: s, paragraph: i === 0 }))),
+    };
+  }
+  const inline = !BLOCK_SYNTAX.test(text);
+  const captionSource = inline
+    ? text
+    : text
+        .replace(/```[\s\S]*?```/g, '\n\n(see the code block)\n\n')
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/^[ \t]*\|.*\|[ \t]*$/gm, '')
+        .replace(/^[ \t]{0,3}#{1,6}[ \t]+(.*)$/gm, '\n$1\n') // a heading is its own caption
+        .replace(/^[ \t]*([-*+]|\d+\.)[ \t]+/gm, '\n') // so is each list item
+        .replace(/^[ \t]*>[ \t]?/gm, '');
+  const segments = paragraphs(captionSource).flatMap((p) =>
+    splitSentences(p).map((caption, i) => ({ caption, speech: toSpeech(caption), paragraph: i === 0 })),
+  );
+  return { inline, segments: segments.filter((s) => s.speech.trim()) };
+}
+
+function paragraphs(text: string): string[] {
+  return text
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
 }
 
 function hardSplit(s: string, max: number): string[] {

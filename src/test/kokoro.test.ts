@@ -17,7 +17,14 @@ const log = process.env.FAKE_LOG, delay = Number(process.env.FAKE_DELAY || 0);
 const rec = (o) => fs.appendFileSync(log, JSON.stringify(o) + '\n');
 rec({ argv: args });
 if (process.env.FAKE_CRASH_ON_START) { console.error('Traceback: ImportError: misaki'); process.exit(1); }
-const wav = (text) => Buffer.concat([Buffer.from('RIFF....WAVEfmt '), Buffer.alloc(28), Buffer.from(text)]);
+const wav = (text) => {
+  const data = Buffer.alloc(Math.max(200, text.length)); data.write(text);
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8); h.write('fmt ', 12);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(1000, 24);
+  h.writeUInt32LE(1000, 28); h.writeUInt16LE(1, 32); h.writeUInt16LE(8, 34); h.write('data', 36); h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+};
 http.createServer((req, res) => {
   let body = ''; req.on('data', (c) => body += c); req.on('end', () => {
     const url = new URL(req.url, 'http://x');
@@ -65,7 +72,7 @@ function fakePlayer(ms = 30) {
   const played: string[] = [];
   const events: string[] = [];
   const player: Player = (file) => {
-    const text = fs.readFileSync(file).subarray(44).toString();
+    const text = fs.readFileSync(file).subarray(44).toString().replace(/\0+$/, '');
     played.push(text);
     events.push(`play:${text}`);
     let stop!: () => void;
@@ -179,7 +186,7 @@ test('prefetch runs at low priority; speaking jumps the queue and reuses prefetc
   await k.speak('Later one. Later two. Later three. Later four.');
   assert.equal(speechRequests().length, n);
   // A different voice is a different cache entry (voice picker preview).
-  await k.speak('Now please.', 'bm_george');
+  await k.speak('Now please.', { voice: 'bm_george' });
   assert.equal(speechRequests().length, n + 1);
   assert.deepEqual(await k.voices(), ['af_heart', 'bm_george']);
   await server.dispose();
@@ -211,4 +218,38 @@ test('setup plan: uv preferred, python fallback, clear error otherwise', () => {
   assert.equal(setupPlan(p, { python: '/opt/homebrew/bin/python3.12' })[0].args[0], '-m');
   assert.throws(() => setupPlan(p, {}), /brew install uv/);
   assert.equal(p.server, '/store/kokoro/venv/bin/mlx_audio.server');
+});
+
+test('subtitles: onSegment fires per sentence, spread over each chunk by the WAV duration', async () => {
+  const server = managed();
+  const { player } = fakePlayer(260); // longer than the 200 ms of audio per chunk
+  const k = engine(server, player);
+  const seen: [number, number][] = [];
+  const t0 = Date.now();
+  await k.speak(['First sentence.', 'Second one here.', 'Third one too.'], { onSegment: (i) => seen.push([i, Date.now() - t0]) });
+  assert.deepEqual(seen.map(([i]) => i), [0, 1, 2]);
+  // Sentences 1 and 2 share chunk 2; sentence 2 starts ~16/30 of 200 ms after sentence 1.
+  const gap = seen[2][1] - seen[1][1];
+  assert.ok(gap > 70 && gap < 180, `gap ${gap} ms`);
+
+  // stop() cancels pending captions.
+  const late: number[] = [];
+  const p = k.speak(['Uno dos tres cuatro cinco seis.', 'Siete ocho nueve diez once doce.', 'Trece catorce.'], { onSegment: (i) => late.push(i) });
+  await until(() => late.length > 0, 'first caption');
+  k.stop();
+  await p;
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(late, [0]);
+});
+
+test('wavDuration reads the header', async () => {
+  const { wavDuration } = await import('../tts/kokoro');
+  const f = path.join(dir, 'x.wav');
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.write('WAVE', 8); h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt32LE(48000, 28); h.write('data', 36);
+  h.writeUInt32LE(96000, 40);
+  fs.writeFileSync(f, Buffer.concat([h, Buffer.alloc(96000)]));
+  assert.equal(wavDuration(f), 2);
+  fs.writeFileSync(f, 'not a wav');
+  assert.equal(wavDuration(f), undefined);
 });

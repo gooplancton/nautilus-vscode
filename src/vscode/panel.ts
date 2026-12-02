@@ -63,6 +63,11 @@ export class WalkthroughPanel implements vscode.WebviewViewProvider {
     });
   }
 
+  /** Lightweight message (e.g. caption updates) without a full re-render. */
+  post(message: unknown): void {
+    void this.view?.webview.postMessage(message);
+  }
+
   render(model: unknown): void {
     this.lastModel = model;
     void this.view?.webview.postMessage({ kind: 'model', model });

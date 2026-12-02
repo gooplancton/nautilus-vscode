@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as path from 'node:path';
-import { splitForSpeech } from '../core/speech';
+import { groupChunks, splitSentences } from '../core/speech';
 
 export const DEFAULT_KOKORO_MODEL = 'mlx-community/Kokoro-82M-bf16';
 export const DEFAULT_KOKORO_VOICE = 'af_heart';
@@ -26,6 +26,18 @@ export type EngineStatus =
   | { state: 'starting'; detail?: string }
   | { state: 'ready' }
   | { state: 'error'; message: string };
+
+export interface SpeakOptions {
+  /** Voice override (e.g. the voice picker's preview). */
+  voice?: string;
+  /** Called when sentence `index` starts being spoken (for subtitles). */
+  onSegment?(index: number): void;
+}
+
+/** Text to speak: a string (split into sentences) or pre-split sentences. */
+export type SpeechInput = string | string[];
+
+export const toSentences = (input: SpeechInput): string[] => (typeof input === 'string' ? splitSentences(input) : input.filter((s) => s.trim()));
 
 /** Plays an audio file; `done` resolves when playback ends or is stopped. */
 export type Player = (file: string) => { done: Promise<void>; stop(): void };
@@ -199,25 +211,32 @@ export class KokoroEngine {
     this.o.onStatus?.(s);
   }
 
-  /** Speak `text`; resolves when done or stopped. Rejects if synthesis fails. */
-  async speak(text: string, voice = this.o.voice): Promise<void> {
+  /**
+   * Speak; resolves when done or stopped. Rejects if synthesis fails.
+   * Sentences are grouped into chunks; chunk n+1 is synthesized while chunk n
+   * plays, and `onSegment` fires at each sentence's (estimated) start.
+   */
+  async speak(input: SpeechInput, opts: SpeakOptions = {}): Promise<void> {
     this.stop();
     const token = ++this.token;
-    const chunks = splitForSpeech(text);
+    const voice = opts.voice ?? this.o.voice;
+    const sentences = toSentences(input);
+    const chunks = groupChunks(sentences);
     if (!chunks.length) {
       return;
     }
-    let next: Promise<string> | undefined = this.synth(chunks[0], true, voice);
+    let next: Promise<string> | undefined = this.synth(chunks[0].text, true, voice);
     for (let i = 0; i < chunks.length; i++) {
       const file = await next!;
       if (token !== this.token) {
         return;
       }
       // Pipeline: generate the next chunk while this one plays.
-      next = i + 1 < chunks.length ? this.synth(chunks[i + 1], true, voice) : undefined;
+      next = i + 1 < chunks.length ? this.synth(chunks[i + 1].text, true, voice) : undefined;
       next?.catch(() => undefined); // surfaced when awaited
       const playing = this.o.play(file);
       this.current = playing;
+      this.scheduleSegments(chunks[i].sentences.map((n) => [n, sentences[n]] as const), file, opts.onSegment);
       await playing.done;
       if (token !== this.token) {
         return;
@@ -228,20 +247,48 @@ export class KokoroEngine {
 
   stop(): void {
     this.token++;
+    this.clearSegmentTimers();
     this.current?.stop();
     this.current = undefined;
   }
 
-  /** Synthesize ahead of time at low priority (cached for later). */
-  prefetch(text: string): void {
-    for (const chunk of splitForSpeech(text)) {
-      this.synth(chunk, false).catch(() => undefined);
+  private segmentTimers: ReturnType<typeof setTimeout>[] = [];
+
+  private clearSegmentTimers(): void {
+    this.segmentTimers.forEach(clearTimeout);
+    this.segmentTimers = [];
+  }
+
+  /** Spread the chunk's sentences over its audio, proportionally to their length. */
+  private scheduleSegments(sentences: (readonly [number, string])[], file: string, onSegment?: (i: number) => void): void {
+    this.clearSegmentTimers();
+    if (!onSegment || !sentences.length) {
+      return;
+    }
+    const total = sentences.reduce((n, [, s]) => n + s.length, 0) || 1;
+    const seconds = wavDuration(file) ?? total / 15; // ~15 chars/s if the header is unreadable
+    let before = 0;
+    for (const [index, s] of sentences) {
+      const at = (before / total) * seconds * 1000;
+      before += s.length;
+      if (at < 1) {
+        onSegment(index);
+      } else {
+        this.segmentTimers.push(setTimeout(() => onSegment(index), at));
+      }
     }
   }
 
-  /** True when every chunk of `text` is already cached. */
-  isCached(text: string): boolean {
-    return splitForSpeech(text).every((c) => fs.existsSync(this.fileFor(c)));
+  /** Synthesize ahead of time at low priority (cached for later). */
+  prefetch(input: SpeechInput): void {
+    for (const chunk of groupChunks(toSentences(input))) {
+      this.synth(chunk.text, false).catch(() => undefined);
+    }
+  }
+
+  /** True when every chunk of the input is already cached. */
+  isCached(input: SpeechInput): boolean {
+    return groupChunks(toSentences(input)).every((c) => fs.existsSync(this.fileFor(c.text)));
   }
 
   async voices(): Promise<string[]> {
@@ -415,4 +462,34 @@ export function pruneCache(dir: string, max: number): void {
   } catch {
     // cache is best-effort
   }
+}
+
+/** Duration of a PCM/float WAV file in seconds, from its header. */
+export function wavDuration(file: string): number | undefined {
+  try {
+    const fd = fs.openSync(file, 'r');
+    const head = Buffer.alloc(4096);
+    const n = fs.readSync(fd, head, 0, head.length, 0);
+    const size = fs.fstatSync(fd).size;
+    fs.closeSync(fd);
+    if (n < 12 || head.toString('ascii', 0, 4) !== 'RIFF' || head.toString('ascii', 8, 12) !== 'WAVE') {
+      return undefined;
+    }
+    let byteRate: number | undefined;
+    for (let off = 12; off + 8 <= n; ) {
+      const id = head.toString('ascii', off, off + 4);
+      const len = head.readUInt32LE(off + 4);
+      if (id === 'fmt ' && off + 16 <= n) {
+        byteRate = head.readUInt32LE(off + 8 + 8);
+      } else if (id === 'data' && byteRate) {
+        // Streaming writers leave the size unset; fall back to the file size.
+        const dataBytes = len === 0 || len === 0xffffffff || off + 8 + len > size ? size - off - 8 : len;
+        return dataBytes / byteRate;
+      }
+      off += 8 + len + (len % 2);
+    }
+  } catch {
+    // unreadable
+  }
+  return undefined;
 }

@@ -229,3 +229,14 @@ button.offer:hover { background: color-mix(in srgb, var(--vscode-charts-purple, 
 .qa .actions { margin-top: 2px; }
 .detour-back { margin-top: 4px; font-size: 0.92em; }
 nav button { white-space: nowrap; }
+
+/* ---- subtitles: sentence being narrated ---- */
+.narrate .seg { border-radius: 3px; transition: background-color 150ms ease, color 150ms ease; }
+.narrate .seg.speaking {
+  background: color-mix(in srgb, var(--vscode-editor-findMatchHighlightBackground, #ea5c0055) 70%, transparent);
+  color: var(--vscode-editor-foreground);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  padding: 1px 2px;
+}
+.tts-status { margin-top: -4px; }
