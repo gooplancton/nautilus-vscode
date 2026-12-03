@@ -33,6 +33,10 @@ export type PanelMessage =
   | { kind: 'revertStep'; comment?: string }
   | { kind: 'openDiff'; stepId: string; path: string }
   | { kind: 'copyPr' }
+  | { kind: 'hop'; block: number; hop: number }
+  | { kind: 'playTrace'; block: number }
+  | { kind: 'diagramNode'; block: number; node: string }
+  | { kind: 'openRangeDiff'; block: number; path: string }
   | { kind: 'close' };
 
 export class WalkthroughPanel implements vscode.WebviewViewProvider {
@@ -52,15 +56,17 @@ export class WalkthroughPanel implements vscode.WebviewViewProvider {
     const nonce = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
     const css = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'panel.css'));
     const js = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'panel.js'));
+    // Loaded lazily by the panel, only when a step has a diagram.
+    const mermaid = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'vendor', 'mermaid.min.js'));
     view.webview.html = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${view.webview.cspSource} https: data:; style-src ${view.webview.cspSource}; script-src 'nonce-${nonce}';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${view.webview.cspSource} https: data:; style-src ${view.webview.cspSource} 'unsafe-inline'; font-src ${view.webview.cspSource} data:; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${css}">
 </head>
-<body>
+<body data-mermaid="${mermaid}">
 <div id="app"></div>
 <script nonce="${nonce}" src="${js}"></script>
 </body>

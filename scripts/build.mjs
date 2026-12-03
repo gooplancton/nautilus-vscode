@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync } from 'node:fs';
 import * as esbuild from 'esbuild';
 
 const watch = process.argv.includes('--watch');
@@ -29,6 +29,12 @@ const options = tests
       outdir: 'dist',
       minify: !watch,
     };
+
+if (!tests) {
+  // Mermaid for diagram blocks (loaded lazily by the panel webview).
+  mkdirSync('media/vendor', { recursive: true });
+  copyFileSync('node_modules/mermaid/dist/mermaid.min.js', 'media/vendor/mermaid.min.js');
+}
 
 const ctx = await esbuild.context(options);
 if (watch) {

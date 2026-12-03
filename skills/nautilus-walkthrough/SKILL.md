@@ -64,6 +64,23 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
 | `quiz` | `question`, `kind` (`single`/`multiple`/`free`), `options[{text, correct?, explain?}]`, `answer?` | Single/multiple choice is graded instantly. `free` text is graded by you over MCP against `answer`. |
 | `exercise` | `prompt`, `files?`, `hints?[]`, `solution?`, `rubric?`, `grading` (`agent`/`self`) | The learner edits real code and submits. You get the diff and review it. |
 | `command` | `label`, `command`, `cwd?` | A button that runs a shell command in a terminal (tests, a script, a curl). Only runs on click. |
+| `diagram` | `mermaid`, `caption?`, `links?: { nodeId: location }` | Architecture / flow overview (Mermaid). Linked nodes are clickable and spotlight their code. Narration lines with `nodes: ["svc"]` emphasize those nodes while spoken. |
+| `trace` | `title?`, `hops: [{ at, say?, show? }]` | Animated tour through a call chain: the spotlight hops from call to call, in sync with each hop's narration. Build it with `explore_calls`. |
+| `diff` | `range`, `files?`, `open?`, `note?` | Walk through a commit or PR: commits, changed files with hunk previews, opens the VS Code diff editor. `range`: `"abc123"`, `"A..B"`, `"main...feature"` (PR-style), or `"worktree"`. |
+
+### Diagrams, traces and diffs
+
+- **Start big-picture walkthroughs with a `diagram`** (5–9 nodes; short ids like `api`, `svc`, `db`), and narrate it with `nodes` on each line so the diagram follows along:
+  ```json
+  { "type": "diagram", "mermaid": "flowchart LR\n  api[HTTP API] --> svc[OrderService]\n  svc --> db[(Orders DB)]",
+    "links": { "api": { "path": "src/api/checkout.ts", "symbol": "checkoutHandler" }, "svc": { "path": "src/orders/service.ts", "symbol": "OrderService" } } },
+  { "type": "narrate", "lines": [
+    { "say": "Requests come in through the H-T-T-P A-P-I.", "show": "Requests come in through the HTTP API.", "nodes": ["api"] },
+    { "say": "The order service owns the checkout logic.", "show": "`OrderService` owns the checkout logic.", "nodes": ["svc"] }
+  ] }
+  ```
+- **Use a `trace` to follow one request or call path** across files ("what happens when someone clicks Pay"). Don't guess the chain: call **`explore_calls`** on the entry point (`direction: "outgoing"`), pick the path that matters (3–7 hops), and give each hop a `say` (spoken while it's spotlighted) and optionally a `show`. A step with a trace usually needs no separate narrate block.
+- **Use a `diff` to walk through a change**: a teammate's PR (`"main...their-branch"`, with the branch checked out or fetched), a commit, or uncommitted work. Split big changes over several steps with `files` (e.g. the model first, then the API, then the tests), each with narration on *why*.
 
 ### Writing good content
 

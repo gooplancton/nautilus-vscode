@@ -122,6 +122,13 @@
                           "paragraph": {
                             "description": "Start a new paragraph in the panel before this line.",
                             "type": "boolean"
+                          },
+                          "nodes": {
+                            "description": "Diagram node ids to emphasize while this line is spoken (with a diagram block in the same step).",
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
                           }
                         },
                         "required": [
@@ -561,6 +568,203 @@
                   ],
                   "additionalProperties": false,
                   "description": "A choice for the learner (approach, naming, trade-off). The answer is sent to the agent."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "diagram"
+                    },
+                    "mermaid": {
+                      "type": "string",
+                      "description": "Mermaid source (flowchart, sequenceDiagram, classDiagram, stateDiagram, erDiagram…). Use short node ids, e.g. \"flowchart LR\n  api[HTTP API] --> svc[OrderService]\"."
+                    },
+                    "caption": {
+                      "description": "Caption under the diagram (Markdown).",
+                      "type": "string"
+                    },
+                    "links": {
+                      "description": "Node id → code location: clicking the node spotlights that code.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                          },
+                          "symbol": {
+                            "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                            "type": "string"
+                          },
+                          "match": {
+                            "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                            "type": "string"
+                          },
+                          "endMatch": {
+                            "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                            "type": "string"
+                          },
+                          "lines": {
+                            "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                            "type": "array",
+                            "items": [
+                              {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              }
+                            ],
+                            "additionalItems": false,
+                            "minItems": 2,
+                            "maxItems": 2
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ],
+                        "additionalProperties": false,
+                        "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "mermaid"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Architecture / flow diagram (Mermaid). Narration lines can emphasize nodes via `nodes`."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "diff"
+                    },
+                    "range": {
+                      "type": "string",
+                      "description": "What to show: a commit (\"abc123\", \"HEAD\"), a range (\"A..B\"), a PR-style range (\"main...feature\": changes on feature since it branched), or \"worktree\" (uncommitted changes)."
+                    },
+                    "files": {
+                      "description": "Only these files (workspace-relative). Default: all files in the range.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "open": {
+                      "description": "Open the first file in the diff editor when the step starts (default true).",
+                      "type": "boolean"
+                    },
+                    "note": {
+                      "description": "Short note shown above the file list (Markdown).",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "range"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Walk through a commit or PR: the changed files with a hunk preview, opening in the VS Code diff editor."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "trace"
+                    },
+                    "title": {
+                      "description": "e.g. \"From the HTTP handler to the database\".",
+                      "type": "string"
+                    },
+                    "hops": {
+                      "minItems": 2,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "at": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                              },
+                              "symbol": {
+                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                "type": "string"
+                              },
+                              "match": {
+                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                "type": "string"
+                              },
+                              "endMatch": {
+                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                "type": "string"
+                              },
+                              "lines": {
+                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                "type": "array",
+                                "items": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                ],
+                                "additionalItems": false,
+                                "minItems": 2,
+                                "maxItems": 2
+                              }
+                            },
+                            "required": [
+                              "path"
+                            ],
+                            "additionalProperties": false,
+                            "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
+                          },
+                          "say": {
+                            "description": "Spoken while this hop is spotlighted (same rules as narration `say`).",
+                            "type": "string"
+                          },
+                          "show": {
+                            "description": "Subtitle / label for this hop (Markdown). Defaults to `say`, then the symbol.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "at"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "The call chain, in call order: each hop is spotlighted in turn, in sync with its narration."
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "hops"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Animated tour through a call chain: hop by hop, the spotlight follows the calls while each hop is narrated."
                 }
               ]
             },

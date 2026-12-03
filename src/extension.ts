@@ -4,6 +4,7 @@ import { McpHost, RunningMcpServer, startMcpServer } from './core/mcpServer';
 import {
   Block,
   ExerciseBlock,
+  Location,
   NormalizedWalkthrough,
   QuizBlock,
   WalkthroughValidationError,
@@ -18,12 +19,13 @@ import { ExerciseTracker } from './vscode/exercise';
 import { PanelMessage, WalkthroughPanel } from './vscode/panel';
 import { Spotlight } from './vscode/spotlight';
 import { EngineStatus } from './tts/kokoro';
-import { NarrationPlan, narrationPlan } from './core/speech';
+import { NarrationPlan, narrationPlan, traceSegments } from './core/speech';
+import { ResolvedRange } from './task/checkpoints';
 import { runKokoroSetup } from './vscode/kokoroSetup';
 import { SubtitlesView } from './vscode/subtitles';
 import { CHECKPOINT_SCHEME, ChangeDecorations, CheckpointContentProvider, openStepDiff } from './vscode/changes';
 import { GitCheckpoints } from './task/checkpoints';
-import { TaskHost, finalChange } from './core/tools';
+import { CallNode, TaskHost, finalChange } from './core/tools';
 import { PLAN_STEP_ID } from './core/task';
 import { ChangedFile } from './core/schema';
 import { TtsEngine, TtsEnv, createTts, kokoroAvailability, readTtsConfig } from './vscode/tts';
@@ -54,6 +56,11 @@ class Controller implements vscode.Disposable, McpHost {
 
   /** Resolved locations of spotlight/highlight blocks of the current step, by block index. */
   private locs = new Map<number, LocState[]>();
+  /** Trace blocks of the current step: resolved hops and the hop shown. */
+  private traces = new Map<number, { hops: LocState[]; current: number }>();
+  private traceTimer?: ReturnType<typeof setInterval>;
+  /** Diff blocks of the current step. */
+  private diffs = new Map<number, DiffView>();
   private activation = 0;
   private speaking = false;
   private lastWalkthrough?: NormalizedWalkthrough;
@@ -251,6 +258,50 @@ class Controller implements vscode.Disposable, McpHost {
     });
   }
 
+  /** Call hierarchy via the language server, as a tree of trace-ready locations. */
+  async callTree(at: Location, direction: 'outgoing' | 'incoming', depth: number): Promise<CallNode> {
+    const r = await resolveLocation(at);
+    const doc = await vscode.workspace.openTextDocument(r.uri);
+    const line = doc.lineAt(r.range.start.line).text;
+    const name = at.symbol?.split('.').pop() ?? /[A-Za-z_$][\w$]*/.exec(at.match ?? '')?.[0];
+    const col = name && line.indexOf(name) >= 0 ? line.indexOf(name) : line.search(/\S/);
+    const items = await vscode.commands.executeCommand<vscode.CallHierarchyItem[]>(
+      'vscode.prepareCallHierarchy',
+      r.uri,
+      new vscode.Position(r.range.start.line, Math.max(0, col)),
+    );
+    if (!items?.length) {
+      throw new Error(`The language server has no call hierarchy at ${toRelative(r.uri)}:${r.range.start.line + 1} (is a language extension installed for this file type?).`);
+    }
+    const MAX_CHILDREN = 12;
+    const toNode = (item: vscode.CallHierarchyItem): CallNode => ({
+      name: item.name,
+      detail: item.detail || undefined,
+      at: { path: toRelative(item.uri), symbol: item.name, lines: [item.range.start.line + 1, item.range.end.line + 1] },
+    });
+    const seen = new Set<string>();
+    const expand = async (item: vscode.CallHierarchyItem, level: number): Promise<CallNode> => {
+      const node = toNode(item);
+      const key = `${item.uri.toString()}#${item.range.start.line}`;
+      if (level >= depth || seen.has(key)) {
+        return node;
+      }
+      seen.add(key);
+      const calls =
+        direction === 'outgoing'
+          ? ((await vscode.commands.executeCommand<vscode.CallHierarchyOutgoingCall[]>('vscode.provideOutgoingCalls', item)) ?? []).map((c) => c.to)
+          : ((await vscode.commands.executeCommand<vscode.CallHierarchyIncomingCall[]>('vscode.provideIncomingCalls', item)) ?? []).map((c) => c.from);
+      // Skip library internals: keep calls into the workspace.
+      const local = calls.filter((c) => vscode.workspace.getWorkspaceFolder(c.uri) && !/[\\/]node_modules[\\/]/.test(c.uri.fsPath));
+      node.calls = await Promise.all(local.slice(0, MAX_CHILDREN).map((c) => expand(c, level + 1)));
+      if (local.length > MAX_CHILDREN) {
+        node.truncated = true;
+      }
+      return node;
+    };
+    return expand(items[0], 0);
+  }
+
   agentCalled(sessionID: string, claim: boolean): void {
     this.bridge?.agentCalled(sessionID, claim);
   }
@@ -324,6 +375,9 @@ class Controller implements vscode.Disposable, McpHost {
     this.showCaption(undefined);
     this.spotlight.clear();
     this.locs.clear();
+    this.traces.clear();
+    this.diffs.clear();
+    clearInterval(this.traceTimer);
 
     const wt = this.session.walkthrough;
     void vscode.commands.executeCommand('setContext', 'nautilus.active', !!wt);
@@ -364,6 +418,17 @@ class Controller implements vscode.Disposable, McpHost {
         this.locs.set(i, states);
       } else if (block.type === 'exercise') {
         await this.exercises.snapshot(`${step.id}/${i}`, block.files);
+      } else if (block.type === 'trace') {
+        const hops = await Promise.all(block.hops.map((hp, n) => this.resolve(hp.at, hp.show ? undefined : `hop ${n + 1}`)));
+        this.traces.set(i, { hops, current: 0 });
+        if (!reveal && hops[0]?.resolved) {
+          this.spotlight.spotlight([hops[0].resolved], 0.3, `1/${hops.length}`);
+          reveal = hops[0].resolved;
+        }
+      } else if (block.type === 'diff') {
+        // Opening the diff editor is the "spotlight" of a diff step (unless something else is spotlighted).
+        const openIt = block.open !== false && !reveal && ![...this.diffs.values()].length;
+        await this.loadDiff(i, block, openIt);
       }
       if (token !== this.activation) {
         return; // user moved on meanwhile
@@ -414,11 +479,19 @@ class Controller implements vscode.Disposable, McpHost {
 
   /** Every sentence of a step's narration, with where it is displayed. */
   private narrationOf(step: { blocks: Block[] }, blockIndex?: number) {
-    return step.blocks.flatMap((b, block) =>
-      b.type === 'narrate' && (blockIndex === undefined || block === blockIndex)
-        ? this.planOf(b).segments.map((seg, local) => ({ ...seg, block, local }))
-        : [],
-    );
+    return step.blocks.flatMap((b, block) => {
+      if (blockIndex !== undefined && block !== blockIndex) {
+        return [];
+      }
+      if (b.type === 'narrate') {
+        return this.planOf(b).segments.map((seg, local) => ({ ...seg, block, local, hop: undefined as number | undefined }));
+      }
+      if (b.type === 'trace') {
+        // Each hop is narrated while the spotlight is on it.
+        return traceSegments(b.hops).map((seg, local) => ({ ...seg, block, local, hop: local as number | undefined }));
+      }
+      return [];
+    });
   }
 
   /**
@@ -530,8 +603,15 @@ class Controller implements vscode.Disposable, McpHost {
         segs.map((x) => x.speech),
         {
           onSegment: (i) => {
-            if (captions && token === this.activation && segs[i]) {
-              this.showCaption(step.title, segs[i]);
+            const seg = segs[i];
+            if (token !== this.activation || !seg) {
+              return;
+            }
+            if (seg.hop !== undefined) {
+              void this.showHop(seg.block, seg.hop);
+            }
+            if (captions) {
+              this.showCaption(step.title, seg);
             }
           },
         },
@@ -546,14 +626,85 @@ class Controller implements vscode.Disposable, McpHost {
   }
 
   /** Subtitle bar + sentence highlight in the panel. */
-  private showCaption(context: string | undefined, seg?: { caption: string; block: number; local: number }): void {
+  private showCaption(context: string | undefined, seg?: { caption: string; block: number; local: number; nodes?: string[] }): void {
     if (!seg) {
       this.subtitles.show(undefined);
       this.panel.post({ kind: 'caption', caption: null });
       return;
     }
     this.subtitles.show({ html: this.md.renderInline(seg.caption), context });
-    this.panel.post({ kind: 'caption', caption: { block: seg.block, seg: seg.local } });
+    this.panel.post({ kind: 'caption', caption: { block: seg.block, seg: seg.local, nodes: seg.nodes } });
+  }
+
+  /** Move a trace's spotlight to hop `hop`. */
+  private async showHop(block: number, hop: number): Promise<void> {
+    const t = this.traces.get(block);
+    const loc = t?.hops[hop]?.resolved;
+    if (!t || !loc) {
+      return;
+    }
+    t.current = hop;
+    this.spotlight.clear();
+    this.changeDecorations.set(undefined);
+    this.spotlight.spotlight([loc], 0.3, `${hop + 1}/${t.hops.length}${t.hops[hop].note ? ` · ${t.hops[hop].note}` : ''}`);
+    await this.spotlight.reveal(loc);
+    this.panel.post({ kind: 'traceHop', block, hop });
+  }
+
+  /** Without a voice, step through the hops on a timer. */
+  private animateTrace(block: number): void {
+    clearInterval(this.traceTimer);
+    const t = this.traces.get(block);
+    if (!t) {
+      return;
+    }
+    if (this.tts.name !== 'off') {
+      void this.speak(block);
+      return;
+    }
+    let hop = 0;
+    void this.showHop(block, hop);
+    this.traceTimer = setInterval(() => {
+      if (++hop >= t.hops.length) {
+        clearInterval(this.traceTimer);
+        return;
+      }
+      void this.showHop(block, hop);
+    }, 2500);
+  }
+
+  /** Resolve a diff block (git range → files, previews), and open the first file. */
+  private async loadDiff(block: number, b: Block & { type: 'diff' }, open: boolean): Promise<void> {
+    const cp = this.checkpoints;
+    if (!cp || !this.gitReady) {
+      this.diffs.set(block, { error: 'The workspace is not a git repository.' });
+      return;
+    }
+    try {
+      const range = await cp.resolveRange(b.range);
+      const d = await cp.diff(range.from, range.to, b.files);
+      this.diffs.set(block, { range, files: d.files, perFile: d.perFile });
+      const first = d.files.find((f) => f.status !== 'deleted') ?? d.files[0];
+      if (open && first) {
+        await this.openRangeDiff(range, first.path, first.status);
+      }
+    } catch (e) {
+      this.diffs.set(block, { error: (e as Error).message });
+    }
+  }
+
+  private async openRangeDiff(range: ResolvedRange, path: string, status?: string): Promise<void> {
+    const left = checkpointUriOf(range.from, path);
+    const right = range.to ? checkpointUriOf(range.to, path) : toUri(path);
+    if (status === 'deleted') {
+      await vscode.window.showTextDocument(left, { preview: true, preserveFocus: true, viewColumn: vscode.ViewColumn.One });
+      return;
+    }
+    await vscode.commands.executeCommand('vscode.diff', left, right, `${path} (${range.label})`, {
+      preview: true,
+      preserveFocus: true,
+      viewColumn: vscode.ViewColumn.One,
+    });
   }
 
   private stopSpeaking(): void {
@@ -701,6 +852,50 @@ class Controller implements vscode.Disposable, McpHost {
             }
             case 'command':
               return { type: 'command', index, label: b.label, command: b.command };
+            case 'diagram':
+              return {
+                type: 'diagram',
+                index,
+                mermaid: b.mermaid,
+                captionHtml: r(b.caption),
+                links: Object.keys(b.links ?? {}),
+              };
+            case 'trace': {
+              const t = this.traces.get(index);
+              const segs = traceSegments(b.hops);
+              return {
+                type: 'trace',
+                index,
+                title: b.title,
+                current: t?.current ?? 0,
+                hops: b.hops.map((_, n) => ({
+                  html: ri(segs[n].caption),
+                  label: t?.hops[n]?.label,
+                  error: t?.hops[n]?.error,
+                  warning: t?.hops[n]?.warning,
+                })),
+              };
+            }
+            case 'diff': {
+              const d = this.diffs.get(index);
+              return {
+                type: 'diff',
+                index,
+                range: b.range,
+                noteHtml: r(b.note),
+                loading: !d,
+                error: d?.error,
+                label: d?.range?.label,
+                commits: (d?.range?.commits ?? []).map((c) => ({ sha: c.sha.slice(0, 7), subject: c.subject, author: c.author, when: c.when })),
+                files: (d?.files ?? []).map((f) => ({
+                  path: f.path,
+                  status: f.status,
+                  added: f.added,
+                  removed: f.removed,
+                  preview: previewLines(d?.perFile?.[f.path]),
+                })),
+              };
+            }
             case 'decision': {
               const a = s.task.decision(b.id);
               return {
@@ -991,6 +1186,36 @@ class Controller implements vscode.Disposable, McpHost {
           );
         } else {
           await openStepDiff(from, file, st.title);
+        }
+        return;
+      }
+      case 'hop':
+        clearInterval(this.traceTimer);
+        this.tts.stop();
+        await this.showHop(m.block, m.hop);
+        return;
+      case 'playTrace':
+        this.animateTrace(m.block);
+        return;
+      case 'diagramNode': {
+        const b = step?.blocks[m.block];
+        const loc = b?.type === 'diagram' ? b.links?.[m.node] : undefined;
+        if (loc) {
+          const st = await this.resolve(loc, m.node);
+          if (st.resolved) {
+            this.spotlight.clear();
+            this.spotlight.spotlight([st.resolved], 0.3, m.node);
+            await this.spotlight.reveal(st.resolved, false);
+          } else {
+            void vscode.window.showWarningMessage(`Nautilus: ${st.error ?? 'location not found'}`);
+          }
+        }
+        return;
+      }
+      case 'openRangeDiff': {
+        const d = this.diffs.get(m.block);
+        if (d?.range) {
+          await this.openRangeDiff(d.range, m.path, d.files?.find((f) => f.path === m.path)?.status);
         }
         return;
       }
@@ -1390,6 +1615,31 @@ class Controller implements vscode.Disposable, McpHost {
     void this.bridge?.stop();
     this.disposables.forEach((d) => d.dispose());
   }
+}
+
+interface DiffView {
+  range?: ResolvedRange;
+  files?: ChangedFile[];
+  perFile?: Record<string, string>;
+  error?: string;
+}
+
+/** First lines of a file's hunks, for the panel preview. */
+function previewLines(patch: string | undefined, max = 80): { t: string; text: string }[] {
+  if (!patch) {
+    return [];
+  }
+  const lines = patch.split('\n');
+  const start = lines.findIndex((l) => l.startsWith('@@'));
+  if (start < 0) {
+    return [{ t: '@', text: '(binary or mode change)' }];
+  }
+  const body = lines.slice(start).filter((l, i, a) => !(i === a.length - 1 && l === ''));
+  const out = body.slice(0, max).map((l) => ({ t: l[0] === '+' || l[0] === '-' || l[0] === '@' ? l[0] : ' ', text: l.startsWith('@@') ? l.replace(/^(@@[^@]*@@).*/, '$1') : l.slice(1) }));
+  if (body.length > max) {
+    out.push({ t: '@', text: `… ${body.length - max} more lines (open the diff)` });
+  }
+  return out;
 }
 
 function slugify(title: string): string {

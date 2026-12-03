@@ -15,6 +15,9 @@ It's built for onboarding onto large, fast-moving (often AI-generated) codebases
 | `quiz` | `single` / `multiple` choice (graded instantly, with per-option explanations) or `free` text (graded by your agent). |
 | `exercise` | You edit real code and submit; the extension diffs your changes against a snapshot and the agent reviews them. Progressive hints, hidden rubric, revealable solution. |
 | `command` | A button that runs a shell command in a terminal (tests, scripts). Only runs on click. |
+| `diagram` | A **Mermaid** diagram (flowchart, sequence, class…) for architecture overviews. Linked nodes are clickable and spotlight their code; narration lines can name `nodes` to emphasize while spoken. |
+| `trace` | An **animated tour through a call chain**: the spotlight hops from call to call, in sync with each hop's narration (or on a timer without a voice). Agents build it from real calls via `explore_calls` (the language server's call hierarchy). |
+| `diff` | **Walk through a commit or PR** (`"abc123"`, `"A..B"`, `"main...feature"`, `"worktree"`): commits, changed files with hunk previews, opens the VS Code diff editor. |
 
 A step is `{ id, title, blocks: [...] }`; the blocks of a step run together. Code locations are `{ path, symbol?, match?, endMatch?, lines? }` and resolve in that order (**symbol** via the language server → literal **match** → **lines**), so walkthroughs survive code moving around. If an anchor drifts, the panel says so.
 
@@ -45,6 +48,8 @@ Then ask: *"Make me a walkthrough of how a request flows through the API layer."
 **Other agents** (Claude Code, Copilot, Cursor, or opencode v1) use the HTTP MCP server on `http://127.0.0.1:7337/mcp` (localhost only, with DNS-rebinding protection). **Nautilus: Copy MCP Config for Agent** copies a ready-made snippet. These agents receive learner activity by long-polling `wait_for_event`.
 
 > If you once added `nautilus` to `opencode.json` by hand, remove it, or you'll get the tools twice.
+
+> **Don't see it in opencode's MCP panel?** That's expected. The extension *registers* its tools with the running opencode instead of being a configured server, and opencode's MCP list may only show configured ones. Check instead: the panel header says **Link opencode session** (connected; "opencode not running" means it wasn't found), and asking the agent "which nautilus tools do you have?" lists `nautilus_*`. The tools are only offered to sessions started **in the folder open in VS Code**. **Nautilus: Diagnose opencode Connection** shows what was checked (including where opencode's service file was looked for) and how to fix it.
 
 ### 4. Narration voice: Kokoro on Apple Silicon (recommended)
 
@@ -149,6 +154,7 @@ In the file, a detour is just steps with `"detour": { "id", "title", "from" }`, 
 |---|---|
 | `get_authoring_guide` | JSON Schema + protocol for agents |
 | `list_walkthroughs`, `load_walkthrough`, `get_walkthrough`, `save_walkthrough` | Files |
+| `explore_calls` | Call hierarchy (outgoing/incoming) from the language server, as trace-ready locations |
 | `get_state` | Current step, progress, open questions, and what you have open/selected in the editor |
 | `goto_step` | Navigate (`index`, `id`, `next`/`prev`/`first`/`last`) |
 | `upsert_step`, `remove_step` | Edit and extend the main path live (same `id` replaces; the learner gets a notice) |
@@ -162,7 +168,7 @@ Over plain MCP the server can't push, so learner actions are queued for `wait_fo
 
 ## Commands & keys
 
-**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Show Subtitles**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Set opencode Server Password**, **Copy MCP Config**, **Install Agent Skills**, **Restart MCP Server**, **Show Log**.
+**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Show Subtitles**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Diagnose opencode Connection**, **Set opencode Server Password**, **Copy MCP Config**, **Install Agent Skills**, **Restart MCP Server**, **Show Log**.
 
 ## Architecture
 

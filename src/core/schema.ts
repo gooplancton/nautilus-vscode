@@ -61,6 +61,10 @@ export const NarrationLineSchema = z
       .optional()
       .describe('The subtitle / panel text for this line (inline Markdown), with real identifiers: "The `OrderServiceAPI` validates the cart." Defaults to `say`.'),
     paragraph: z.boolean().optional().describe('Start a new paragraph in the panel before this line.'),
+    nodes: z
+      .array(z.string())
+      .optional()
+      .describe('Diagram node ids to emphasize while this line is spoken (with a diagram block in the same step).'),
   })
   .describe('One sentence of narration: what is said, and what is shown as its subtitle.');
 
@@ -175,6 +179,49 @@ export const CommandBlockSchema = z
   })
   .describe('A button that runs a shell command in the integrated terminal (always user-initiated).');
 
+export const DiagramBlockSchema = z
+  .object({
+    type: z.literal('diagram'),
+    mermaid: z
+      .string()
+      .describe('Mermaid source (flowchart, sequenceDiagram, classDiagram, stateDiagram, erDiagram…). Use short node ids, e.g. "flowchart LR\n  api[HTTP API] --> svc[OrderService]".'),
+    caption: z.string().optional().describe('Caption under the diagram (Markdown).'),
+    links: z
+      .record(z.string(), LocationSchema)
+      .optional()
+      .describe('Node id → code location: clicking the node spotlights that code.'),
+  })
+  .describe('Architecture / flow diagram (Mermaid). Narration lines can emphasize nodes via `nodes`.');
+
+export const DiffBlockSchema = z
+  .object({
+    type: z.literal('diff'),
+    range: z
+      .string()
+      .describe('What to show: a commit ("abc123", "HEAD"), a range ("A..B"), a PR-style range ("main...feature": changes on feature since it branched), or "worktree" (uncommitted changes).'),
+    files: z.array(z.string()).optional().describe('Only these files (workspace-relative). Default: all files in the range.'),
+    open: z.boolean().optional().describe('Open the first file in the diff editor when the step starts (default true).'),
+    note: z.string().optional().describe('Short note shown above the file list (Markdown).'),
+  })
+  .describe('Walk through a commit or PR: the changed files with a hunk preview, opening in the VS Code diff editor.');
+
+export const TraceBlockSchema = z
+  .object({
+    type: z.literal('trace'),
+    title: z.string().optional().describe('e.g. "From the HTTP handler to the database".'),
+    hops: z
+      .array(
+        z.object({
+          at: LocationSchema,
+          say: z.string().optional().describe('Spoken while this hop is spotlighted (same rules as narration `say`).'),
+          show: z.string().optional().describe('Subtitle / label for this hop (Markdown). Defaults to `say`, then the symbol.'),
+        }),
+      )
+      .min(2)
+      .describe('The call chain, in call order: each hop is spotlighted in turn, in sync with its narration.'),
+  })
+  .describe('Animated tour through a call chain: hop by hop, the spotlight follows the calls while each hop is narrated.');
+
 export const DecisionBlockSchema = z
   .object({
     type: z.literal('decision'),
@@ -202,6 +249,9 @@ export const BlockSchema = z.discriminatedUnion('type', [
   ExerciseBlockSchema,
   CommandBlockSchema,
   DecisionBlockSchema,
+  DiagramBlockSchema,
+  DiffBlockSchema,
+  TraceBlockSchema,
 ]);
 
 export type Block = z.infer<typeof BlockSchema>;
@@ -212,6 +262,9 @@ export type QuizBlock = z.infer<typeof QuizBlockSchema>;
 export type ExerciseBlock = z.infer<typeof ExerciseBlockSchema>;
 export type CommandBlock = z.infer<typeof CommandBlockSchema>;
 export type DecisionBlock = z.infer<typeof DecisionBlockSchema>;
+export type DiagramBlock = z.infer<typeof DiagramBlockSchema>;
+export type DiffBlock = z.infer<typeof DiffBlockSchema>;
+export type TraceBlock = z.infer<typeof TraceBlockSchema>;
 
 /**
  * Detours are optional side trips hanging off a main-path step: consecutive

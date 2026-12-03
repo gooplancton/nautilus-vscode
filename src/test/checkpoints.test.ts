@@ -96,3 +96,45 @@ test('addedRanges parses hunks', () => {
   const patch = ['diff --git a/x b/x', '--- a/x', '+++ b/x', '@@ -1,3 +1,4 @@', ' a', '-b', '+B', '+C', ' d', '@@ -10,2 +11,3 @@', ' j', '+k', ' l'].join('\n');
   assert.deepEqual(addedRanges(patch).get('x'), [[2, 3], [12, 12]]);
 });
+
+test('diff block ranges: commit, root commit, A..B, PR-style A...B, worktree, file filter', async () => {
+  const dir = repo(); // commit 1: a.ts, pkg/b.ts, .gitignore
+  const c1 = git(dir, 'rev-parse', 'HEAD').trim();
+  fs.writeFileSync(path.join(dir, 'a.ts'), 'one\ntwo\nthree\nmain change\n');
+  git(dir, 'commit', '-qam', 'main: tweak a');
+  const main = git(dir, 'rev-parse', '--abbrev-ref', 'HEAD').trim();
+  git(dir, 'checkout', '-qb', 'feature', c1);
+  fs.writeFileSync(path.join(dir, 'feat.ts'), 'export const feat = 1;\n');
+  git(dir, 'add', 'feat.ts');
+  git(dir, 'commit', '-qm', 'feature: add feat');
+  fs.writeFileSync(path.join(dir, 'pkg', 'b.ts'), 'b1\nb2\n');
+  git(dir, 'commit', '-qam', 'feature: extend b');
+  const cp = new GitCheckpoints(dir);
+
+  const pr = await cp.resolveRange(`${main}...feature`);
+  assert.deepEqual(pr.commits.map((c) => c.subject), ['feature: extend b', 'feature: add feat']);
+  let d = await cp.diff(pr.from, pr.to);
+  assert.deepEqual(d.files.map((f) => f.path).sort(), ['feat.ts', 'pkg/b.ts'], "main's own change is not part of the PR");
+  assert.match(d.perFile['feat.ts'], /\+export const feat = 1;/);
+
+  const two = await cp.resolveRange(`${main}..feature`);
+  assert.deepEqual((await cp.diff(two.from, two.to)).files.map((f) => f.path).sort(), ['a.ts', 'feat.ts', 'pkg/b.ts'], 'two-dot includes both sides');
+
+  const single = await cp.resolveRange('HEAD');
+  assert.equal(single.commits.length, 1);
+  assert.deepEqual((await cp.diff(single.from, single.to)).files.map((f) => f.path), ['pkg/b.ts']);
+
+  const root = await cp.resolveRange(c1);
+  assert.deepEqual((await cp.diff(root.from, root.to)).files.map((f) => f.path).sort(), ['.gitignore', 'a.ts', 'pkg/b.ts'], 'root commit diffs against the empty tree');
+
+  d = await cp.diff(pr.from, pr.to, ['feat.ts']);
+  assert.deepEqual(d.files.map((f) => f.path), ['feat.ts'], 'file filter');
+
+  fs.writeFileSync(path.join(dir, 'feat.ts'), 'export const feat = 2;\n');
+  const wt = await cp.resolveRange('worktree');
+  assert.equal(wt.to, undefined);
+  assert.deepEqual((await cp.diff(wt.from, wt.to)).files.map((f) => f.path), ['feat.ts']);
+
+  await assert.rejects(cp.resolveRange('--output=/tmp/x'), /Invalid git ref/);
+  await assert.rejects(cp.resolveRange('nope-branch'), /Unknown git ref/);
+});

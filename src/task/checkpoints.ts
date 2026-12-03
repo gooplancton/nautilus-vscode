@@ -31,6 +31,18 @@ export interface ChangeSet {
   files: FileChange[];
   /** Unified diff (truncated for very large changes). */
   patch: string;
+  /** Unified diff per (workspace-relative) file. */
+  perFile: Record<string, string>;
+}
+
+export interface ResolvedRange {
+  /** Tree-ish to diff from (a commit, or the empty tree). */
+  from: string;
+  /** Commit to diff to; undefined = the working tree. */
+  to?: string;
+  /** Commits in the range, newest first (max 30). */
+  commits: { sha: string; subject: string; author: string; when: string }[];
+  label: string;
 }
 
 const MAX_PATCH = 80_000;
@@ -86,10 +98,10 @@ export class GitCheckpoints {
   }
 
   /** Changes from checkpoint `from` to checkpoint `to` (default: the working tree now), limited to the workspace folder. */
-  async diff(from: string, to?: string): Promise<ChangeSet> {
+  async diff(from: string, to?: string, paths?: string[]): Promise<ChangeSet> {
     await this.init();
     const target = to ?? (await this.snapshot('nautilus-tmp/now'));
-    const scope = ['--', '.']; // relative to cwd = the workspace folder
+    const scope = ['--', ...(paths?.length ? paths : ['.'])]; // relative to cwd = the workspace folder
     const [nameStatus, numstat, patch] = await Promise.all([
       this.git(['diff', '--no-renames', '--name-status', from, target, ...scope]),
       this.git(['diff', '--no-renames', '--numstat', from, target, ...scope]),
@@ -115,7 +127,61 @@ export class GitCheckpoints {
           addedRanges: ranges.get(p) ?? [],
         };
       });
-    return { files, patch: patch.length > MAX_PATCH ? `${patch.slice(0, MAX_PATCH)}\n… (diff truncated)` : patch };
+    const perFile: Record<string, string> = {};
+    for (const chunk of patch.split(/^(?=diff --git )/m).filter((c) => c.startsWith('diff --git '))) {
+      const m = /^\+\+\+ b\/(.*)$/m.exec(chunk) ?? /^--- a\/(.*)$/m.exec(chunk);
+      if (m) {
+        perFile[this.toWorkspace(m[1])] = chunk;
+      }
+    }
+    return { files, patch: patch.length > MAX_PATCH ? `${patch.slice(0, MAX_PATCH)}\n… (diff truncated)` : patch, perFile };
+  }
+
+  /**
+   * Resolve what a diff block shows: "abc123" (a commit), "A..B", "A...B"
+   * (changes on B since it branched from A, like a PR), or "worktree".
+   */
+  async resolveRange(range: string): Promise<ResolvedRange> {
+    await this.init();
+    const r = range.trim();
+    const commit = async (ref: string) => {
+      if (!ref || ref.startsWith('-') || /\s/.test(ref)) {
+        throw new Error(`Invalid git ref "${ref}".`);
+      }
+      return (await this.git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).catch(() => '')).trim() || Promise.reject(new Error(`Unknown git ref "${ref}".`));
+    };
+    const emptyTree = async () => (await this.git(['hash-object', '-t', 'tree', '--stdin'], { input: '' })).trim();
+    let from: string;
+    let to: string | undefined;
+    if (r === 'worktree' || r === 'working') {
+      from = await commit('HEAD').catch(emptyTree);
+    } else if (r.includes('...')) {
+      const [a, b] = r.split('...');
+      to = await commit(b || 'HEAD');
+      from = (await this.git(['merge-base', await commit(a), to])).trim();
+    } else if (r.includes('..')) {
+      const [a, b] = r.split('..');
+      from = await commit(a);
+      to = await commit(b || 'HEAD');
+    } else {
+      to = await commit(r);
+      from = await commit(`${to}^`).catch(emptyTree);
+    }
+    const log = to
+      ? await this.git(['log', '--format=%H%x09%s%x09%an%x09%ar', '-n', '30', ...(from.length && (await this.isCommit(from)) ? [`${from}..${to}`] : [to])])
+      : '';
+    const commits = log
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => {
+        const [sha, subject, author, when] = l.split('\t');
+        return { sha, subject, author, when };
+      });
+    return { from, to, commits, label: r === 'worktree' || r === 'working' ? 'uncommitted changes' : r };
+  }
+
+  private async isCommit(id: string): Promise<boolean> {
+    return this.git(['cat-file', '-t', id]).then((t) => t.trim() === 'commit', () => false);
   }
 
   /** Restore the files changed since `from` to their state at `from` (on disk only). */
@@ -167,14 +233,17 @@ export class GitCheckpoints {
     return path.relative(this.root, path.join(this.top!, repoPath)).split(path.sep).join('/');
   }
 
-  private git(args: string[], opts: { env?: Record<string, string>; cwd?: string } = {}): Promise<string> {
+  private git(args: string[], opts: { env?: Record<string, string>; cwd?: string; input?: string } = {}): Promise<string> {
     return new Promise((resolve, reject) => {
-      execFile(
+      const child = execFile(
         'git',
         args,
         { cwd: opts.cwd ?? this.root, env: { ...process.env, ...opts.env }, maxBuffer: 50_000_000 },
         (err, stdout, stderr) => (err ? reject(new Error(`git ${args[0]}: ${stderr || err.message}`)) : resolve(stdout)),
       );
+      if (opts.input !== undefined) {
+        child.stdin?.end(opts.input);
+      }
     });
   }
 }

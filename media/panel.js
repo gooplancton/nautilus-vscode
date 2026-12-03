@@ -284,6 +284,12 @@
         return exerciseView(b, step, m);
       case 'decision':
         return decisionView(b);
+      case 'diagram':
+        return diagramView(b);
+      case 'trace':
+        return traceView(b);
+      case 'diff':
+        return diffView(b);
       case 'command':
         return h(
           'section',
@@ -304,6 +310,138 @@
       out[out.length - 1].push({ seg, i });
     });
     return out;
+  }
+
+  // ------------------------------------------------------------ diagrams
+
+  const SCRIPT_NONCE = /** @type {HTMLScriptElement} */ (document.currentScript)?.nonce ?? '';
+  /** Rendered SVG by Mermaid source (the model is re-rendered often). */
+  const svgCache = new Map();
+  let mermaidReady;
+
+  function loadMermaid() {
+    mermaidReady ??= new Promise((resolve, reject) => {
+      const el = document.createElement('script');
+      el.src = document.body.dataset.mermaid ?? '';
+      el.nonce = SCRIPT_NONCE;
+      el.onload = () => {
+        const dark = document.body.classList.contains('vscode-dark') || document.body.classList.contains('vscode-high-contrast');
+        // @ts-ignore
+        window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default', fontFamily: getComputedStyle(document.body).fontFamily });
+        // @ts-ignore
+        resolve(window.mermaid);
+      };
+      el.onerror = () => reject(new Error('could not load the diagram renderer'));
+      document.head.append(el);
+    });
+    return mermaidReady;
+  }
+
+  let diagramSeq = 0;
+  function diagramView(b) {
+    const box = h('div', { class: 'diagram-svg', 'data-block': b.index }, h('div', { class: 'muted small' }, 'Rendering diagram…'));
+    const cached = svgCache.get(b.mermaid);
+    const attach = (svg) => {
+      box.innerHTML = svg;
+      // Clickable nodes: the ones with a code link.
+      for (const node of box.querySelectorAll('g.node, g.actor, g[id*="flowchart-"]')) {
+        const id = nodeId(node);
+        if (id && b.links.includes(id)) {
+          node.classList.add('linked');
+          node.addEventListener('click', () => post({ kind: 'diagramNode', block: b.index, node: id }));
+        }
+      }
+      applyCaption();
+    };
+    if (cached) {
+      attach(cached);
+    } else {
+      loadMermaid()
+        .then((mermaid) => mermaid.render(`nautilus-diagram-${++diagramSeq}`, b.mermaid))
+        .then(({ svg }) => {
+          svgCache.set(b.mermaid, svg);
+          attach(svg);
+        })
+        .catch((e) => {
+          box.replaceChildren(h('div', { class: 'error' }, `✖ Diagram error: ${String(e?.message ?? e).split('\n')[0]}`), h('pre', {}, b.mermaid));
+        });
+    }
+    return h('section', { class: 'block diagram' }, box, b.captionHtml ? md(b.captionHtml, 'md muted small diagram-caption') : null);
+  }
+
+  /**
+   * Mermaid node ids: data-id when present, else parsed from the element id,
+   * which Mermaid prefixes with the render id: "<render>-flowchart-<id>-<n>"
+   * (also classId-… for class diagrams, state-… for state diagrams).
+   */
+  function nodeId(node) {
+    return node.getAttribute('data-id') || /(?:^|-)(?:flowchart|classId|state)-(.+?)-\d+$/.exec(node.id)?.[1] || null;
+  }
+
+  function focusNodes(nodes) {
+    for (const box of document.querySelectorAll('.diagram-svg')) {
+      box.classList.toggle('focusing', !!nodes?.length);
+      for (const node of box.querySelectorAll('g.node, g[id*="flowchart-"]')) {
+        node.classList.toggle('nfocus', !!nodes?.includes(nodeId(node)));
+      }
+    }
+  }
+
+  // --------------------------------------------------------------- traces
+
+  function traceView(b) {
+    return h(
+      'section',
+      { class: 'block trace' },
+      h('div', { class: 'row' }, h('div', { class: 'block-label' }, b.title ? `Trace · ${b.title}` : 'Trace'), h('button', { class: 'secondary', onclick: () => post({ kind: 'playTrace', block: b.index }) }, '▶ Play trace')),
+      h(
+        'ol',
+        { class: 'hops' },
+        b.hops.map((hp, i) =>
+          h(
+            'li',
+            { class: `hop seg ${i === b.current ? 'current' : ''}`, 'data-block': b.index, 'data-seg': i, 'data-hop': i, onclick: () => post({ kind: 'hop', block: b.index, hop: i }) },
+            md(hp.html, 'md inline'),
+            hp.label ? h('div', { class: 'hop-loc' }, hp.label) : null,
+            hp.warning ? h('div', { class: 'warn' }, `⚠ ${hp.warning}`) : null,
+            hp.error ? h('div', { class: 'error' }, `✖ ${hp.error}`) : null,
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------- diffs
+
+  function diffView(b) {
+    const parts = [h('div', { class: 'block-label' }, `Diff · ${b.label ?? b.range}`)];
+    if (b.noteHtml) parts.push(md(b.noteHtml));
+    if (b.loading) parts.push(h('div', { class: 'muted small' }, 'Loading…'));
+    if (b.error) parts.push(h('div', { class: 'error' }, `✖ ${b.error}`));
+    if (b.commits.length) {
+      parts.push(
+        h('details', { class: 'commits', open: b.commits.length <= 3 }, h('summary', {}, `${b.commits.length} commit${b.commits.length > 1 ? 's' : ''}`),
+          h('ul', {}, b.commits.map((c) => h('li', {}, h('code', {}, c.sha), ' ', c.subject, h('span', { class: 'muted small' }, ` · ${c.author}, ${c.when}`))))),
+      );
+    }
+    for (const f of b.files) {
+      parts.push(
+        h(
+          'details',
+          { class: 'diff-file', open: b.files.length <= 2 },
+          h(
+            'summary',
+            {},
+            h('span', { class: 'change-path' }, `${f.status === 'added' ? '+ ' : f.status === 'deleted' ? '− ' : ''}${f.path}`),
+            h('span', { class: 'change-stat' }, h('span', { class: 'plus' }, `+${f.added}`), ' ', h('span', { class: 'minus' }, `−${f.removed}`)),
+            h('button', { class: 'link-btn open-diff', onclick: (e) => { e.preventDefault(); post({ kind: 'openRangeDiff', block: b.index, path: f.path }); } }, 'Open diff'),
+          ),
+          h('pre', { class: 'hunks' }, f.preview.map((l) => h('div', { class: `dl d-${l.t === '+' ? 'add' : l.t === '-' ? 'del' : l.t === '@' ? 'hunk' : 'ctx'}` }, l.t === '@' ? l.text : `${l.t}${l.text}`))),
+        ),
+      );
+    }
+    if (!b.loading && !b.error && !b.files.length) parts.push(h('div', { class: 'muted small' }, 'No changes in this range.'));
+    return h('section', { class: 'block diff' }, parts);
   }
 
   // ---------------------------------------------------------- decisions
@@ -685,6 +823,7 @@
   let caption = null;
   function applyCaption() {
     for (const el of document.querySelectorAll('.seg.speaking')) el.classList.remove('speaking');
+    focusNodes(caption?.nodes);
     if (!caption) return;
     const el = document.querySelector(`.seg[data-block="${caption.block}"][data-seg="${caption.seg}"]`);
     if (el) {
@@ -701,6 +840,11 @@
     if (e.data?.kind === 'caption') {
       caption = e.data.caption;
       applyCaption();
+    }
+    if (e.data?.kind === 'traceHop') {
+      for (const el of document.querySelectorAll(`.hop[data-block="${e.data.block}"]`)) {
+        el.classList.toggle('current', el.getAttribute('data-hop') === String(e.data.hop));
+      }
     }
     if (e.data?.kind === 'clearDrafts') {
       for (const k of Object.keys(drafts)) delete drafts[k];

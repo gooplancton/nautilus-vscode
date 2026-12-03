@@ -7,6 +7,37 @@
       "title": "The big picture",
       "blocks": [
         {
+          "type": "diagram",
+          "mermaid": "flowchart LR\n  schema[Schema] --> session[Session]\n  mcp[MCP / opencode bridge] --> session\n  session --> ext[VS Code controller]\n  ext --> panel[Panel webview]\n  ext --> editor[Spotlight + narration]",
+          "caption": "Click a box to see its code.",
+          "links": {
+            "schema": {
+              "path": "src/core/schema.ts",
+              "match": "export const BlockSchema"
+            },
+            "session": {
+              "path": "src/core/session.ts",
+              "symbol": "Session"
+            },
+            "mcp": {
+              "path": "src/core/tools.ts",
+              "symbol": "defineTools"
+            },
+            "ext": {
+              "path": "src/extension.ts",
+              "symbol": "Controller"
+            },
+            "panel": {
+              "path": "media/panel.js",
+              "match": "function walkthroughView"
+            },
+            "editor": {
+              "path": "src/vscode/spotlight.ts",
+              "symbol": "Spotlight"
+            }
+          }
+        },
+        {
           "type": "narrate",
           "lines": [
             {
@@ -14,11 +45,20 @@
             },
             {
               "say": "A schema that defines what a walkthrough is, a pure session state machine, and a VS Code layer that turns state changes into editor effects.",
-              "show": "A **schema** that defines what a walkthrough is, a pure **session** state machine, and a **VS Code layer** that turns state changes into editor effects."
+              "show": "A **schema** that defines what a walkthrough is, a pure **session** state machine, and a **VS Code layer** that turns state changes into editor effects.",
+              "nodes": [
+                "schema",
+                "session",
+                "ext"
+              ]
             },
             {
               "say": "The M-C-P server talks to the session directly, which is why the core never imports VS Code.",
-              "show": "The MCP server talks to the session directly, which is why the core never imports `vscode`."
+              "show": "The MCP server talks to the session directly, which is why the core never imports `vscode`.",
+              "nodes": [
+                "mcp",
+                "session"
+              ]
             }
           ]
         },
@@ -192,6 +232,58 @@
             {
               "say": "An activation counter throws away stale work when the learner clicks quickly.",
               "paragraph": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "click-to-spotlight",
+      "title": "From a click to a spotlight",
+      "blocks": [
+        {
+          "type": "trace",
+          "title": "what happens when you press Next",
+          "hops": [
+            {
+              "at": {
+                "path": "media/panel.js",
+                "match": "post({ kind: 'nav', target: 'next' })"
+              },
+              "say": "In the panel, Next posts a nav message to the extension.",
+              "show": "In the panel, **Next** posts a `nav` message to the extension."
+            },
+            {
+              "at": {
+                "path": "src/extension.ts",
+                "symbol": "Controller.onPanelMessage"
+              },
+              "say": "The controller receives it, and asks the session to go to the next step.",
+              "show": "The controller's `onPanelMessage` asks the session to go to the next step."
+            },
+            {
+              "at": {
+                "path": "src/core/session.ts",
+                "symbol": "Session.goto"
+              },
+              "say": "The session works out the next step on the main path, skipping detours, and emits an activate change.",
+              "show": "`Session.goto` finds the next main-path step (skipping detours) and emits **activate**."
+            },
+            {
+              "at": {
+                "path": "src/extension.ts",
+                "symbol": "Controller.activateStep"
+              },
+              "say": "Activate step resolves the anchors, applies spotlights, and starts the narration.",
+              "show": "`activateStep` resolves anchors, applies spotlights, starts narration."
+            },
+            {
+              "at": {
+                "path": "src/vscode/spotlight.ts",
+                "symbol": "Spotlight.spotlight"
+              },
+              "say": "And the spotlight dims everything around the focused code.",
+              "show": "`Spotlight.spotlight` dims everything around the focused code."
             }
           ]
         }

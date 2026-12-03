@@ -1,8 +1,8 @@
 {
   "name": "nautilus-walkthroughs",
-  "displayName": "Nautilus \u2014 Interactive Code Walkthroughs",
+  "displayName": "Nautilus — Interactive Code Walkthroughs",
   "description": "Agent-authored, interactive walkthroughs of your codebase: spotlight, narration, quizzes and exercises. Agents can drive and edit them live over MCP.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "nautilus",
   "repository": {
     "type": "git",
@@ -62,7 +62,7 @@
     "commands": [
       {
         "command": "nautilus.open",
-        "title": "Open Walkthrough\u2026",
+        "title": "Open Walkthrough…",
         "category": "Nautilus",
         "icon": "$(book)"
       },
@@ -127,7 +127,7 @@
       },
       {
         "command": "nautilus.linkSession",
-        "title": "Link Walkthrough to opencode Session\u2026",
+        "title": "Link Walkthrough to opencode Session…",
         "category": "Nautilus",
         "icon": "$(link)"
       },
@@ -153,7 +153,7 @@
       },
       {
         "command": "nautilus.tryPronunciation",
-        "title": "Try Pronunciation\u2026",
+        "title": "Try Pronunciation…",
         "category": "Nautilus"
       },
       {
@@ -333,7 +333,7 @@
         "nautilus.mcp.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Also run a local Streamable-HTTP MCP server for other agents (Claude Code, Copilot, Cursor\u2026). Not needed for opencode v2."
+          "description": "Also run a local Streamable-HTTP MCP server for other agents (Claude Code, Copilot, Cursor…). Not needed for opencode v2."
         },
         "nautilus.mcp.port": {
           "type": "number",
@@ -477,6 +477,7 @@
     "@types/vscode": "1.95",
     "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
+    "mermaid": "^12.4.1",
     "typescript": "^5.9.3"
   }
 }

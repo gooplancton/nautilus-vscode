@@ -298,3 +298,52 @@ button.change-file:hover { background: var(--vscode-list-hoverBackground) !impor
 .comment.from-you { border-left: 2px solid var(--vscode-charts-yellow, #cca700); }
 button.danger:hover { color: var(--vscode-errorForeground) !important; }
 .pr pre { white-space: pre-wrap; max-height: 260px; overflow: auto; }
+
+/* ---- diagrams ---- */
+.diagram-svg { overflow-x: auto; text-align: center; padding: 6px 0; }
+.diagram-svg svg { max-width: 100%; height: auto; }
+.diagram-svg g.linked { cursor: pointer; }
+.diagram-svg g.linked:hover > * { filter: brightness(1.25); }
+.diagram-svg.focusing g.node { opacity: 0.35; transition: opacity 200ms ease; }
+.diagram-svg.focusing g.nfocus { opacity: 1; }
+.diagram-svg.focusing g.nfocus rect, .diagram-svg.focusing g.nfocus polygon, .diagram-svg.focusing g.nfocus circle, .diagram-svg.focusing g.nfocus path.basic {
+  stroke: var(--vscode-focusBorder) !important; stroke-width: 2.5px !important;
+}
+.diagram-caption { text-align: center; }
+
+/* ---- traces ---- */
+.hops { list-style: none; padding: 0; margin: 6px 0; counter-reset: hop; }
+.hop {
+  position: relative; padding: 5px 8px 5px 30px; margin: 0 0 2px; border-radius: 4px; cursor: pointer;
+  counter-increment: hop;
+}
+.hop::before {
+  content: counter(hop); position: absolute; left: 6px; top: 6px; width: 16px; height: 16px; border-radius: 50%;
+  font-size: 0.75em; line-height: 16px; text-align: center; background: var(--vscode-badge-background, #4d4d4d); color: var(--vscode-foreground);
+}
+.hop:not(:last-child)::after {
+  content: ''; position: absolute; left: 13px; top: 24px; bottom: -4px; border-left: 2px dotted var(--vscode-descriptionForeground); opacity: 0.6;
+}
+.hop:hover { background: var(--vscode-list-hoverBackground); }
+.hop.current { background: color-mix(in srgb, var(--vscode-focusBorder) 18%, transparent); }
+.hop.current::before { background: var(--vscode-focusBorder); color: #fff; }
+.hop.speaking { outline: 1px solid var(--vscode-focusBorder); }
+.hop-loc { font-family: var(--vscode-editor-font-family); font-size: 0.82em; color: var(--vscode-textLink-foreground); }
+
+/* ---- diffs ---- */
+.commits ul { margin: 4px 0; padding-left: 18px; }
+.commits li { margin: 2px 0; }
+.diff-file { margin: 6px 0; border: 1px solid var(--vscode-editorWidget-border, #454545); border-radius: 4px; }
+.diff-file > summary {
+  display: flex; gap: 8px; align-items: center; padding: 4px 8px; list-style: none;
+  font-family: var(--vscode-editor-font-family); font-size: 0.9em; color: var(--vscode-foreground);
+  background: var(--vscode-textCodeBlock-background);
+}
+.diff-file > summary::-webkit-details-marker { display: none; }
+.diff-file > summary .change-path { flex: 1; }
+.open-diff { font-family: var(--vscode-font-family); font-size: 0.85em; }
+pre.hunks { margin: 0; padding: 4px 0; border-radius: 0; max-height: 320px; overflow: auto; font-size: 0.85em; background: transparent; }
+.dl { padding: 0 8px; white-space: pre; }
+.d-add { background: var(--vscode-diffEditor-insertedLineBackground, rgba(155, 185, 85, 0.2)); }
+.d-del { background: var(--vscode-diffEditor-removedLineBackground, rgba(255, 0, 0, 0.2)); }
+.d-hunk { color: var(--vscode-descriptionForeground); background: var(--vscode-editorWidget-background, #252526); }

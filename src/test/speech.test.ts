@@ -85,3 +85,37 @@ test('a narrate block needs lines or text', () => {
   assert.ok(parseWalkthrough(wt({ type: 'narrate', lines: [{ say: 'Hi.' }] })));
   assert.ok(parseWalkthrough(wt({ type: 'narrate', text: 'Hi.' })));
 });
+
+test('trace hops become narration segments; narration lines carry diagram nodes', async () => {
+  const { traceSegments } = await import('../core/speech');
+  const segs = traceSegments([
+    { at: { path: 'src/api.ts', symbol: 'checkoutHandler' }, say: 'The handler validates the request.' },
+    { at: { path: 'src/orders/service.ts', symbol: 'OrderService.submit' }, show: 'Then `OrderService.submit()` takes over.' },
+    { at: { path: 'src/db.ts' } },
+  ]);
+  assert.deepEqual(segs.map((x) => [x.caption, x.speech]), [
+    ['The handler validates the request.', 'The handler validates the request.'],
+    ['Then `OrderService.submit()` takes over.', 'Then Order Service dot submit takes over.'],
+    ['`db.ts`', 'db dot ts'],
+  ]);
+  const plan = narrationPlan({ lines: [{ say: 'Requests enter here.', nodes: ['api'] }, { say: 'No nodes.' }] });
+  assert.deepEqual(plan.segments.map((x) => x.nodes), [['api'], undefined]);
+});
+
+test('diagram, diff and trace blocks validate', () => {
+  const wt = parseWalkthrough({
+    title: 't',
+    steps: [
+      {
+        title: 's',
+        blocks: [
+          { type: 'diagram', mermaid: 'flowchart LR\n a --> b', links: { a: { path: 'a.ts', symbol: 'A' } } },
+          { type: 'diff', range: 'main...HEAD', files: ['a.ts'] },
+          { type: 'trace', hops: [{ at: { path: 'a.ts', symbol: 'A' } }, { at: { path: 'b.ts', symbol: 'B' }, say: 'Then B.' }] },
+        ],
+      },
+    ],
+  });
+  assert.equal(wt.steps[0].blocks.length, 3);
+  assert.throws(() => parseWalkthrough({ title: 't', steps: [{ title: 's', blocks: [{ type: 'trace', hops: [{ at: { path: 'a' } }] }] }] }), WalkthroughValidationError);
+});

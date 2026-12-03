@@ -29,7 +29,7 @@ Requirements: the `nautilus_*` tools are available (the Nautilus VS Code extensi
    - `pair`: you write a skeleton with `TODO` comments, they fill in the interesting core.
 4. **Decisions.** Real choices that are the user's to make (approach, where code lives, naming, a trade-off) become `decisions` — options with short trade-offs, your recommendation marked `recommended`. Don't invent decisions for things with an obvious answer.
 5. **Touchpoints.** `touchpoints` highlight the existing code the task will change (`{ at: { path, symbol | match | lines }, note }`). Verify each anchor by reading the file.
-6. **Narration.** 2–4 `narration` lines summarizing the approach (format below).
+6. **Narration.** 2–4 `narration` lines summarizing the approach (format below). For a change that spans several components, a `diagram` block in `begin_step`/`present_change` (or in the plan's narration step) helps; `explore_calls` shows the real call paths you'll be changing.
 7. Call **`nautilus_propose_plan`**. It opens the plan in VS Code and links it to this session. **Then stop** — do not write code. The user answers the decisions, may flip authors, and approves (or requests changes).
    - `[Nautilus] … plan_changes_requested` → revise, call `nautilus_propose_plan` again with the full updated plan.
    - `[Nautilus] … APPROVED the plan` → continue with Part B. **If you can't edit files** (a read-only planning agent), tell the user in one line: "Plan approved — switch to the build agent and say *continue the guided task*", and stop. The next agent picks up here.

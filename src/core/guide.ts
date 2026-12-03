@@ -4,7 +4,9 @@ export const AGENT_PROTOCOL = `Nautilus runs interactive code walkthroughs insid
 A walkthrough is a JSON document: { title, description?, steps: [{ id, title, blocks: [...] }] }.
 Block types: narrate (spoken + shown), markdown (shown), spotlight (dims everything but the focused code),
 highlight (marks several ranges with notes), quiz (single | multiple | free), exercise (learner edits code,
-you review the diff), command (button that runs a shell command in a terminal).
+you review the diff), command (button that runs a shell command in a terminal), diagram (Mermaid; clickable linked
+nodes; narration lines can emphasize nodes), trace (spotlight hops through a call chain in sync with narration: build it
+with explore_calls), diff (walk through a commit/PR/worktree change: range "abc123" | "A..B" | "main...feature" | "worktree").
 
 Narration: write narrate blocks as lines: [{ say, show? }], one sentence each. \`say\` is pronounced by a neural voice:
 plain words, acronyms spelled with hyphens ("A-P-I", "H-T-T-P"; JSON/REST/CRUD stay words), identifiers as words

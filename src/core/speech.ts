@@ -112,6 +112,8 @@ export interface Segment {
   speech: string;
   /** First sentence of a paragraph. */
   paragraph: boolean;
+  /** Diagram nodes to emphasize while it's spoken. */
+  nodes?: string[];
 }
 
 export interface NarrationPlan {
@@ -157,7 +159,7 @@ export function narrationSegments(text: string, speech?: string): NarrationPlan 
 export interface NarrateLike {
   text?: string;
   speech?: string;
-  lines?: { say: string; show?: string; paragraph?: boolean }[];
+  lines?: { say: string; show?: string; paragraph?: boolean; nodes?: string[] }[];
 }
 
 /**
@@ -171,10 +173,24 @@ export function narrationPlan(b: NarrateLike): NarrationPlan {
       inline: true,
       segments: b.lines
         .filter((l) => l.say.trim())
-        .map((l, i) => ({ caption: (l.show ?? l.say).trim(), speech: plainSpeech(l.say), paragraph: i === 0 || !!l.paragraph })),
+        .map((l, i) => ({
+          caption: (l.show ?? l.say).trim(),
+          speech: plainSpeech(l.say),
+          paragraph: i === 0 || !!l.paragraph,
+          ...(l.nodes?.length ? { nodes: l.nodes } : {}),
+        })),
     };
   }
   return narrationSegments(b.text ?? '', b.speech);
+}
+
+/** A trace block's hops as narration: one segment per hop (spoken while it is spotlighted). */
+export function traceSegments(hops: { at: { path: string; symbol?: string }; say?: string; show?: string }[]): Segment[] {
+  return hops.map((h, i) => {
+    const label = h.at.symbol ? `\`${h.at.symbol}\`` : `\`${h.at.path.split('/').pop()}\``;
+    const caption = (h.show ?? h.say ?? label).trim();
+    return { caption, speech: h.say ? plainSpeech(h.say) : toSpeech(caption), paragraph: i === 0 };
+  });
 }
 
 /** Authored speech: drop Markdown syntax but don't rewrite words. */

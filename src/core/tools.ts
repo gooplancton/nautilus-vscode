@@ -8,6 +8,8 @@ import { z } from 'zod';
 import { AGENT_PROTOCOL } from './guide';
 import {
   BlockSchema,
+  Location,
+  LocationSchema,
   ChangedFile,
   DecisionBlockSchema,
   HighlightBlockSchema,
@@ -40,6 +42,8 @@ export interface McpHost {
   extraState?(): Record<string, unknown>;
   /** Guided-task support; tasks are unavailable without it. */
   task?: TaskHost;
+  /** Call hierarchy from the language server (for building traces). */
+  callTree?(at: Location, direction: 'outgoing' | 'incoming', depth: number): Promise<CallNode>;
   log(message: string): void;
 }
 
@@ -53,6 +57,16 @@ export interface TaskHost {
   diffBetween(from: string, to: string): Promise<{ files: ChangedFile[]; patch: string }>;
   /** Save the task walkthrough (choosing a file for a new task); returns the path. */
   saveTask(): Promise<string | undefined>;
+}
+
+export interface CallNode {
+  name: string;
+  detail?: string;
+  /** Ready to use as a trace hop location. */
+  at: { path: string; symbol?: string; lines: [number, number] };
+  calls?: CallNode[];
+  /** More calls were cut off. */
+  truncated?: boolean;
 }
 
 export interface ToolContext {
@@ -128,6 +142,23 @@ export function defineTools(host: McpHost): ToolDef[] {
           s.goto(startAt, 'agent');
         }
         return s.snapshot();
+      },
+    },
+    {
+      name: 'explore_calls',
+      description:
+        'Call hierarchy from the language server, to build a trace block (a hop-by-hop tour of a call chain) from real calls instead of guesses. Give the starting function; returns a tree of outgoing calls (what it calls) or incoming calls (who calls it) with locations usable directly as hop `at`s. Pick the path that matters, then write the trace with a say/show per hop.',
+      input: {
+        at: LocationSchema.describe('The function/method to start from (prefer `symbol`).'),
+        direction: z.enum(['outgoing', 'incoming']).optional().describe('Default outgoing.'),
+        depth: z.number().int().min(1).max(4).optional().describe('Levels to expand (default 2).'),
+      },
+      annotations: { readOnlyHint: true },
+      run: async ({ at, direction, depth }) => {
+        if (!host.callTree) {
+          throw new Error('Call hierarchy is not available here.');
+        }
+        return host.callTree(at, direction ?? 'outgoing', depth ?? 2);
       },
     },
     {
