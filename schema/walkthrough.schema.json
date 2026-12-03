@@ -129,6 +129,48 @@
                             "items": {
                               "type": "string"
                             }
+                          },
+                          "at": {
+                            "description": "The code this line talks about, highlighted inside the spotlight while it is spoken (e.g. { \"match\": \"return withRetry(\" }). Lets the learner follow the explanation in the code.",
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "description": "Defaults to the file of the step's spotlight.",
+                                "type": "string"
+                              },
+                              "symbol": {
+                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                "type": "string"
+                              },
+                              "match": {
+                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                "type": "string"
+                              },
+                              "endMatch": {
+                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                "type": "string"
+                              },
+                              "lines": {
+                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                "type": "array",
+                                "items": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                ],
+                                "additionalItems": false,
+                                "minItems": 2,
+                                "maxItems": 2
+                              }
+                            },
+                            "additionalProperties": false
                           }
                         },
                         "required": [

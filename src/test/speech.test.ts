@@ -119,3 +119,15 @@ test('diagram, diff and trace blocks validate', () => {
   assert.equal(wt.steps[0].blocks.length, 3);
   assert.throws(() => parseWalkthrough({ title: 't', steps: [{ title: 's', blocks: [{ type: 'trace', hops: [{ at: { path: 'a' } }] }] }] }), WalkthroughValidationError);
 });
+
+test('reading cursor: identifiers from the subtitle, and authored focus on lines', async () => {
+  const { captionIdentifiers } = await import('../core/speech');
+  assert.deepEqual(captionIdentifiers('`capturePayment` wraps `charge()` in `retry.withRetry(fn)`.'), [
+    ['capturePayment'],
+    ['charge'],
+    ['retry.withRetry', 'withRetry'],
+  ]);
+  assert.deepEqual(captionIdentifiers('No code here.'), []);
+  const plan = narrationPlan({ lines: [{ say: 'It retries.', at: { match: 'return withRetry(' } }, { say: 'Done.' }] });
+  assert.deepEqual(plan.segments.map((x) => x.focus), [{ match: 'return withRetry(' }, undefined]);
+});

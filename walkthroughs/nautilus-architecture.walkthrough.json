@@ -86,7 +86,10 @@
           "lines": [
             {
               "say": "Every building block is a zod schema, and they're combined into one discriminated union on the type field.",
-              "show": "Every building block is a zod schema, and they're combined into one discriminated union on `type`."
+              "show": "Every building block is a zod schema, and they're combined into one discriminated union on `type`.",
+              "at": {
+                "match": "discriminatedUnion('type'"
+              }
             },
             {
               "say": "The same schemas generate the JSON schema used for editor validation, and the input schemas of the M-C-P tools.",
@@ -120,10 +123,16 @@
             },
             {
               "say": "A location is resolved by symbol first, through the language server, then by a literal match, then by lines.",
-              "show": "A location is resolved by **symbol** first (through the language server), then by a literal **match**, then by **lines**."
+              "show": "A location is resolved by **symbol** first (through the language server), then by a literal **match**, then by **lines**.",
+              "at": {
+                "match": "if (loc.symbol) {"
+              }
             },
             {
-              "say": "When a preferred anchor fails, the panel shows a drift warning, instead of silently pointing at the wrong code."
+              "say": "When a preferred anchor fails, the panel shows a drift warning, instead of silently pointing at the wrong code.",
+              "at": {
+                "match": "problems.push(`symbol"
+              }
             }
           ]
         }

@@ -19,7 +19,8 @@ import { ExerciseTracker } from './vscode/exercise';
 import { PanelMessage, WalkthroughPanel } from './vscode/panel';
 import { Spotlight } from './vscode/spotlight';
 import { EngineStatus } from './tts/kokoro';
-import { NarrationPlan, narrationPlan, traceSegments } from './core/speech';
+import { NarrationPlan, Segment, captionIdentifiers, narrationPlan, traceSegments } from './core/speech';
+import { NarrationFocus, findWords } from './vscode/focus';
 import { ResolvedRange } from './task/checkpoints';
 import { runKokoroSetup } from './vscode/kokoroSetup';
 import { SubtitlesView } from './vscode/subtitles';
@@ -67,6 +68,9 @@ class Controller implements vscode.Disposable, McpHost {
   private files: string[] = [];
   private readonly subtitles = new SubtitlesView();
   private readonly changeDecorations = new ChangeDecorations();
+  private readonly narrationFocus = new NarrationFocus();
+  /** Resolved `at` of narration lines of the current step, by "block/line". */
+  private lineFocus = new Map<string, ResolvedLocation>();
   private checkpoints?: GitCheckpoints;
   private gitReady = false;
   private lastSavedJson?: string;
@@ -88,6 +92,7 @@ class Controller implements vscode.Disposable, McpHost {
       this.out,
       this.spotlight,
       this.changeDecorations,
+      this.narrationFocus,
       vscode.workspace.registerTextDocumentContentProvider(CHECKPOINT_SCHEME, new CheckpointContentProvider(() => this.checkpoints)),
       vscode.workspace.onDidSaveTextDocument(() => this.refreshLiveChange()),
       this.status,
@@ -375,6 +380,8 @@ class Controller implements vscode.Disposable, McpHost {
     this.showCaption(undefined);
     this.spotlight.clear();
     this.locs.clear();
+    this.lineFocus.clear();
+    this.narrationFocus.clear();
     this.traces.clear();
     this.diffs.clear();
     clearInterval(this.traceTimer);
@@ -434,6 +441,11 @@ class Controller implements vscode.Disposable, McpHost {
         return; // user moved on meanwhile
       }
     }
+    await this.resolveLineFocus(step, token);
+    if (token !== this.activation) {
+      return;
+    }
+
     // Guided task step: highlight its change in the editor, and show it if nothing else is spotlighted.
     const change = step.task?.change;
     const live = ['awaiting_review', 'your_turn', 'agent_reviewing'].includes(step.task?.status ?? '');
@@ -608,7 +620,9 @@ class Controller implements vscode.Disposable, McpHost {
               return;
             }
             if (seg.hop !== undefined) {
-              void this.showHop(seg.block, seg.hop);
+              void this.showHop(seg.block, seg.hop).then(() => this.followCode(seg));
+            } else {
+              void this.followCode(seg);
             }
             if (captions) {
               this.showCaption(step.title, seg);
@@ -620,6 +634,7 @@ class Controller implements vscode.Disposable, McpHost {
       if (token === this.activation) {
         this.speaking = false;
         this.showCaption(undefined);
+        this.narrationFocus.clear();
         this.render();
       }
     }
@@ -634,6 +649,78 @@ class Controller implements vscode.Disposable, McpHost {
     }
     this.subtitles.show({ html: this.md.renderInline(seg.caption), context });
     this.panel.post({ kind: 'caption', caption: { block: seg.block, seg: seg.local, nodes: seg.nodes } });
+  }
+
+  /** The step's main spotlighted code (first spotlight target, else first highlight target). */
+  private primarySpot(): ResolvedLocation | undefined {
+    for (const key of [...this.locs.keys()].sort((a, b) => a - b)) {
+      const hit = this.locs.get(key)?.find((x) => x.resolved)?.resolved;
+      if (hit) {
+        return hit;
+      }
+    }
+    return undefined;
+  }
+
+  /** Resolve the `at` of the step's narration lines up front (no lag when a line starts). */
+  private async resolveLineFocus(step: { blocks: Block[] }, token: number): Promise<void> {
+    const primary = this.primarySpot();
+    for (const [block, b] of step.blocks.entries()) {
+      if (b.type !== 'narrate') {
+        continue;
+      }
+      for (const [line, seg] of this.planOf(b).segments.entries()) {
+        const f = seg.focus;
+        const path = f?.path ?? primary?.location.path;
+        if (!f || !path) {
+          continue;
+        }
+        try {
+          const within = primary && (!f.path || f.path === primary.location.path) ? primary.range : undefined;
+          this.lineFocus.set(`${block}/${line}`, await resolveLocation({ ...f, path }, within));
+        } catch (e) {
+          this.log(`Narration focus "${f.match ?? f.symbol ?? f.lines}" not found: ${(e as Error).message}`);
+        }
+        if (token !== this.activation) {
+          return;
+        }
+      }
+    }
+  }
+
+  /** The reading cursor: highlight what the current line talks about, inside the spotlight. */
+  private async followCode(seg: Segment & { block: number; local: number; hop?: number }): Promise<void> {
+    const mode = vscode.workspace.getConfiguration('nautilus.narration').get<'auto' | 'authored' | 'off'>('followCode', 'auto');
+    if (mode === 'off') {
+      return;
+    }
+    const authored = seg.hop === undefined ? this.lineFocus.get(`${seg.block}/${seg.local}`) : undefined;
+    if (authored) {
+      this.narrationFocus.show(authored.uri, [authored.range], 'lines');
+      return;
+    }
+    const groups = mode === 'auto' ? captionIdentifiers(seg.caption) : [];
+    if (!groups.length) {
+      this.narrationFocus.clear();
+      return;
+    }
+    // Look inside the current trace hop, or the step's spotlights / highlights.
+    const scopes =
+      seg.hop !== undefined
+        ? [this.traces.get(seg.block)?.hops[seg.hop]?.resolved]
+        : [...this.locs.values()].flat().map((x) => x.resolved);
+    for (const scope of scopes) {
+      if (!scope) {
+        continue;
+      }
+      const doc = await vscode.workspace.openTextDocument(scope.uri);
+      const words = findWords(doc, scope.range, groups);
+      if (words.length) {
+        this.narrationFocus.show(scope.uri, words, 'words');
+        return;
+      }
+    }
+    this.narrationFocus.clear();
   }
 
   /** Move a trace's spotlight to hop `hop`. */
@@ -711,6 +798,7 @@ class Controller implements vscode.Disposable, McpHost {
     this.tts.stop();
     this.speaking = false;
     this.showCaption(undefined);
+    this.narrationFocus.clear();
     this.render();
   }
 

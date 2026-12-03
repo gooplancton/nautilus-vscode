@@ -10,7 +10,7 @@ It's built for onboarding onto large, fast-moving (often AI-generated) codebases
 |---|---|
 | `spotlight` | Opens the file, keeps the focused code bright and **dims everything else**. Optional inline note. |
 | `highlight` | Marks several ranges (across files) with notes, without dimming. Good for "these 4 handlers share a pattern". |
-| `narrate` | **Read aloud** with synchronized subtitles. Written as `lines: [{ say, show }]`: `say` is what the voice pronounces ("the Order Service A-P-I"), `show` is the subtitle ("the `OrderServiceAPI`"). A simple `text` form also works. |
+| `narrate` | **Read aloud** with synchronized subtitles, and a highlight in the code that follows along (`at` per line). Written as `lines: [{ say, show, at? }]`: `say` is what the voice pronounces ("the Order Service A-P-I"), `show` is the subtitle ("the `OrderServiceAPI`"). A simple `text` form also works. |
 | `markdown` | Silent rich text. Links like `[router](src/router.ts#L10-L20)` open code. |
 | `quiz` | `single` / `multiple` choice (graded instantly, with per-option explanations) or `free` text (graded by your agent). |
 | `exercise` | You edit real code and submit; the extension diffs your changes against a snapshot and the agent reviews them. Progressive hints, hidden rubric, revealable solution. |
@@ -34,6 +34,8 @@ code --install-extension nautilus-walkthroughs-0.1.0.vsix
 ```
 
 For development, open this folder in VS Code and press **F5** ("Run Nautilus").
+
+**Updating:** install the newer `.vsix` over the old one, either with `code --install-extension nautilus-walkthroughs-<version>.vsix --force` or from the Extensions view (**⋯ → Install from VSIX…**), then run **Developer: Reload Window**. Settings, the Kokoro setup and cached audio are kept. After updating, re-run **Nautilus: Install Agent Skills into Workspace** so your agents get the latest skill text.
 
 ### 2. Give your agent the skill
 
@@ -68,6 +70,8 @@ How it runs:
 - **What's said and what's shown are written separately.** The agent writes each narration sentence twice: `say` for the voice (acronyms spelled with hyphens, "A-P-I"; identifiers as words, "the Order Service A-P-I"; no symbols) and `show` for the subtitle (`` The `OrderServiceAPI` … ``). The SKILL.md teaches these rules. Hyphenated capitals are used because Kokoro's text front-end (misaki) reads them as letter names, while "API" may be read as a word and "A P I" risks a lone "A" being read as "a". **Nautilus: Try Pronunciation…** lets you hear any text in the current voice.
 - For the simple `text` form, identifiers in backticks are converted automatically (`` `OrderServiceAPI` `` → "Order Service A-P-I", `` `src/api/checkout.ts` `` → "checkout dot ts"), with JSON, REST, CRUD, YAML and similar kept as words.
 - If Kokoro fails, that narration falls back to the OS voice with a one-time warning, so narration is never silent.
+
+**Following along in the code.** Inside the spotlight, a second highlight moves with the narration, line by line, so you can see which part of the code is being explained. A narration line can name its spot (`"at": { "match": "return withRetry(" }`, searched inside the spotlight first). Otherwise, identifiers from the subtitle (`` `charge()` ``) are found in the spotlighted code and marked while the line is spoken. Traces do the same within the current hop. Setting: `nautilus.narration.followCode` (`auto` / `authored` / `off`).
 
 **Subtitles.** While narration plays, the sentence being spoken is highlighted in the walkthrough panel and shown, large, in a **subtitle bar** in VS Code's bottom panel, right under the code it's about. It opens once per walkthrough; **Nautilus: Show Subtitles** brings it back. Subtitles show each line's `show` text, so `OrderServiceAPI` reads as written while the voice says "Order Service A-P-I". Timing is per line. With Kokoro, each audio chunk's real length is read from its WAV header and its lines are spread across it. The OS voices speak one line at a time, so their boundaries are exact. Settings: `nautilus.subtitles.enabled`, `nautilus.subtitles.autoReveal`, `nautilus.subtitles.fontSize`. Narration written as prose (no lists or code blocks) gets the in-panel highlight; other narration still gets the subtitle bar.
 

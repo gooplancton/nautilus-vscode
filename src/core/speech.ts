@@ -114,6 +114,8 @@ export interface Segment {
   paragraph: boolean;
   /** Diagram nodes to emphasize while it's spoken. */
   nodes?: string[];
+  /** Code to highlight inside the spotlight while it's spoken. */
+  focus?: { path?: string; symbol?: string; match?: string; endMatch?: string; lines?: [number, number] };
 }
 
 export interface NarrationPlan {
@@ -159,7 +161,7 @@ export function narrationSegments(text: string, speech?: string): NarrationPlan 
 export interface NarrateLike {
   text?: string;
   speech?: string;
-  lines?: { say: string; show?: string; paragraph?: boolean; nodes?: string[] }[];
+  lines?: { say: string; show?: string; paragraph?: boolean; nodes?: string[]; at?: Segment['focus'] }[];
 }
 
 /**
@@ -178,10 +180,33 @@ export function narrationPlan(b: NarrateLike): NarrationPlan {
           speech: plainSpeech(l.say),
           paragraph: i === 0 || !!l.paragraph,
           ...(l.nodes?.length ? { nodes: l.nodes } : {}),
+          ...(l.at ? { focus: l.at } : {}),
         })),
     };
   }
   return narrationSegments(b.text ?? '', b.speech);
+}
+
+/**
+ * Identifiers worth looking for in the code while a subtitle is shown: one
+ * group per inline code span of the caption, most specific first
+ * ("`OrderService.submit()`" → ["OrderService.submit", "submit"]).
+ */
+export function captionIdentifiers(caption: string): string[][] {
+  const groups: string[][] = [];
+  for (const m of caption.matchAll(/`([^`]+)`/g)) {
+    const code = m[1].trim().replace(/\(.*\)$/, '').replace(/[;,]$/, '').trim();
+    if (code.length < 2 || code.length > 60) {
+      continue;
+    }
+    const group = [code];
+    const last = code.split(/\.|::|->/).pop()?.trim();
+    if (last && last !== code && last.length > 2) {
+      group.push(last);
+    }
+    groups.push(group);
+  }
+  return groups;
 }
 
 /** A trace block's hops as narration: one segment per hop (spoken while it is spotlighted). */

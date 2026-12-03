@@ -72,6 +72,11 @@ Narration is spoken by a neural voice and subtitled. Write it as `lines`, one se
 - `say` is pronounced exactly as written: plain words, no Markdown or symbols. Spell acronyms as hyphenated capitals (`A-P-I`, `H-T-T-P`, `S-Q-L`; JSON, REST, CRUD, YAML stay words), say identifiers as words ("the Order Service A-P-I", "the use cart hook"), files as spoken ("the checkout T-S file"), numbers and symbols in words ("four hundred", "at least").
 - `show` is the subtitle, with real identifiers in backticks: "The `OrderServiceAPI` validates the cart." Omit it when identical to `say`.
 - Talk like a colleague pairing with them: what and *why*, not a line-by-line read-out. Short sentences.
+- **Point at the code you're talking about**: give a line an `at`, and while it's spoken that spot is highlighted *inside* the spotlight (a second, moving highlight the learner can follow). Use a short `match` copied from the spotlighted code. It is searched inside the spotlight first, so `"return withRetry("` is enough. `lines` and `symbol` also work; `path` defaults to the spotlighted file.
+  ```json
+  { "say": "If the charge fails with a network error, we wait and try again.", "show": "If `charge()` fails with a network error, we wait and try again.", "at": { "match": "catch (e)" } }
+  ```
+  Lines without `at` still highlight identifiers from their `show` text (`` `charge()` ``) when they appear in the spotlighted code, so put identifiers in backticks in `show`.
 
 ```json
 { "type": "narrate", "lines": [

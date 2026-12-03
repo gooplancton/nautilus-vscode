@@ -31,7 +31,11 @@ export function toRelative(uri: vscode.Uri): string {
   return vscode.workspace.asRelativePath(uri, false);
 }
 
-export async function resolveLocation(loc: Location): Promise<ResolvedLocation> {
+/**
+ * @param within search `match` inside this range first (narration focus
+ *   points inside the spotlighted section; short snippets stay unambiguous).
+ */
+export async function resolveLocation(loc: Location, within?: vscode.Range): Promise<ResolvedLocation> {
   const uri = toUri(loc.path);
   let doc: vscode.TextDocument;
   try {
@@ -54,7 +58,8 @@ export async function resolveLocation(loc: Location): Promise<ResolvedLocation> 
 
   if (loc.match) {
     const text = doc.getText();
-    const at = text.indexOf(loc.match);
+    const scoped = within ? text.indexOf(loc.match, doc.offsetAt(doc.validateRange(within).start)) : -1;
+    const at = scoped >= 0 && scoped <= doc.offsetAt(doc.validateRange(within!).end) ? scoped : text.indexOf(loc.match);
     if (at >= 0) {
       const start = doc.positionAt(at).line;
       let end = doc.positionAt(at + loc.match.length).line;

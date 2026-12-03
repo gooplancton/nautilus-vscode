@@ -1,8 +1,8 @@
 {
   "name": "nautilus-walkthroughs",
-  "displayName": "Nautilus — Interactive Code Walkthroughs",
+  "displayName": "Nautilus \u2014 Interactive Code Walkthroughs",
   "description": "Agent-authored, interactive walkthroughs of your codebase: spotlight, narration, quizzes and exercises. Agents can drive and edit them live over MCP.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "nautilus",
   "repository": {
     "type": "git",
@@ -62,7 +62,7 @@
     "commands": [
       {
         "command": "nautilus.open",
-        "title": "Open Walkthrough…",
+        "title": "Open Walkthrough\u2026",
         "category": "Nautilus",
         "icon": "$(book)"
       },
@@ -127,7 +127,7 @@
       },
       {
         "command": "nautilus.linkSession",
-        "title": "Link Walkthrough to opencode Session…",
+        "title": "Link Walkthrough to opencode Session\u2026",
         "category": "Nautilus",
         "icon": "$(link)"
       },
@@ -153,7 +153,7 @@
       },
       {
         "command": "nautilus.tryPronunciation",
-        "title": "Try Pronunciation…",
+        "title": "Try Pronunciation\u2026",
         "category": "Nautilus"
       },
       {
@@ -333,7 +333,7 @@
         "nautilus.mcp.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Also run a local Streamable-HTTP MCP server for other agents (Claude Code, Copilot, Cursor…). Not needed for opencode v2."
+          "description": "Also run a local Streamable-HTTP MCP server for other agents (Claude Code, Copilot, Cursor\u2026). Not needed for opencode v2."
         },
         "nautilus.mcp.port": {
           "type": "number",
@@ -450,6 +450,21 @@
           "minimum": 10,
           "maximum": 48,
           "description": "Font size of the subtitle bar, in pixels."
+        },
+        "nautilus.narration.followCode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "authored",
+            "off"
+          ],
+          "default": "auto",
+          "enumDescriptions": [
+            "Highlight what each narration line talks about: the line's `at` if the author gave one, else identifiers from the subtitle found in the spotlighted code",
+            "Only lines with an explicit `at`",
+            "No moving highlight"
+          ],
+          "description": "A second highlight inside the spotlight that follows the narration line by line."
         }
       }
     }

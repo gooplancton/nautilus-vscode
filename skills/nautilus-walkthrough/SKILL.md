@@ -114,6 +114,11 @@ Rules for `say`:
 - **Numbers, versions, symbols** in words: `v2` → "version two", `400` → "four hundred" (or "a four-hundred error"), `>=` → "at least", `=>` → "arrow function", `&&` → "and".
 - No Markdown, backticks, URLs, or code in `say`. A code snippet belongs in a `markdown` block, or in `show`, while `say` describes it.
 - Keep sentences short: the first one starts playing while the rest is generated, and each line is one subtitle.
+- **Point at the code you're talking about**: give a line an `at`, and while it's spoken that spot is highlighted *inside* the spotlight (a second, moving highlight the learner can follow). Use a short `match` copied from the spotlighted code. It is searched inside the spotlight first, so `"return withRetry("` is enough. `lines` and `symbol` also work; `path` defaults to the spotlighted file.
+  ```json
+  { "say": "If the charge fails with a network error, we wait and try again.", "show": "If `charge()` fails with a network error, we wait and try again.", "at": { "match": "catch (e)" } }
+  ```
+  Lines without `at` still highlight identifiers from their `show` text (`` `charge()` ``) when they appear in the spotlighted code, so put identifiers in backticks in `show`.
 
 Keep `show` faithful to `say`: same meaning and order, written form. The learner reads one while hearing the other.
 

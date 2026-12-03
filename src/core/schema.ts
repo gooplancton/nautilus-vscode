@@ -46,6 +46,13 @@ export const LocationSchema = z
 
 export type Location = z.infer<typeof LocationSchema>;
 
+/** A spot inside the spotlighted code: like a location, but the path defaults to the spotlighted file. */
+export const FocusSchema = LocationSchema.extend({
+  path: z.string().optional().describe('Defaults to the file of the step\'s spotlight.'),
+}).describe('Where the narration is pointing right now. `match` is searched inside the spotlighted section first, so a short distinctive snippet is enough.');
+
+export type Focus = z.infer<typeof FocusSchema>;
+
 const markdown = (what: string) => z.string().describe(`${what} (Markdown).`);
 
 export const NarrationLineSchema = z
@@ -65,6 +72,9 @@ export const NarrationLineSchema = z
       .array(z.string())
       .optional()
       .describe('Diagram node ids to emphasize while this line is spoken (with a diagram block in the same step).'),
+    at: FocusSchema.optional().describe(
+      'The code this line talks about, highlighted inside the spotlight while it is spoken (e.g. { "match": "return withRetry(" }). Lets the learner follow the explanation in the code.',
+    ),
   })
   .describe('One sentence of narration: what is said, and what is shown as its subtitle.');
 
