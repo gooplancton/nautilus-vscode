@@ -57,6 +57,12 @@ export interface SessionSummary {
   title?: string;
   updated?: number;
   busy: boolean;
+  directory?: string;
+}
+
+/** A session id anywhere in pasted text (an id, a URL, a log line…). */
+export function extractSessionId(text: string): string | undefined {
+  return /\bses_[A-Za-z0-9]+\b/.exec(text)?.[0];
 }
 
 export class OpencodeBridge {
@@ -378,13 +384,31 @@ export class OpencodeBridge {
   }
 
   /** Root sessions in this workspace directory, newest first. */
-  async listSessions(limit = 25): Promise<SessionSummary[]> {
+  /** Recent root sessions, newest first; all folders unless `thisFolder`. */
+  async listSessions(limit = 30, thisFolder = false): Promise<SessionSummary[]> {
     const client = this.requireClient();
     const [list, active] = await Promise.all([
-      client.session.list({ directory: this.opts.directory, parentID: null, limit, order: 'desc' }),
+      client.session.list({ ...(thisFolder ? { directory: this.opts.directory } : {}), parentID: null, limit, order: 'desc' }),
       client.session.active().catch(() => ({}) as Record<string, unknown>),
     ]);
-    return list.data.map((s) => ({ id: s.id, title: s.title, updated: s.time?.updated ?? s.time?.created, busy: !!active[s.id] }));
+    return list.data.map((s) => ({
+      id: s.id,
+      title: s.title,
+      updated: s.time?.updated ?? s.time?.created,
+      busy: !!active[s.id],
+      directory: s.location?.directory,
+    }));
+  }
+
+  /** Check a session id exists (before linking to it by hand). */
+  async verifySession(id: string): Promise<SessionSummary> {
+    const client = this.requireClient();
+    try {
+      const s = await client.session.get({ sessionID: id });
+      return { id: s.id, title: s.title, busy: false, directory: s.location?.directory };
+    } catch {
+      throw new Error(`opencode has no session "${id}".`);
+    }
   }
 
   /** Start a new tutoring session for the loaded walkthrough and link it. */

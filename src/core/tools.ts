@@ -107,6 +107,19 @@ export function defineTools(host: McpHost): ToolDef[] {
       run: async () => ({ protocol: AGENT_PROTOCOL, schema: walkthroughJsonSchema() }),
     },
     {
+      name: 'link_session',
+      description:
+        "Link the walkthrough open in the learner's VS Code to THIS opencode session, so their answers, submissions and questions arrive here as [Nautilus] messages. Call it when the user asks to connect/link to Nautilus. (Loading or presenting a walkthrough also links automatically.)",
+      input: {},
+      claims: true,
+      run: async (_args, ctx) => {
+        if (!ctx.sessionID) {
+          throw new Error('Only available from opencode (the call carries the session id).');
+        }
+        return { linked: ctx.sessionID, walkthrough: s.walkthrough?.title ?? null };
+      },
+    },
+    {
       name: 'list_walkthroughs',
       description: 'List walkthrough files (*.walkthrough.json) in the workspace.',
       input: {},

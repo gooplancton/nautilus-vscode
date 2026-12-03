@@ -5,7 +5,7 @@ import { DEFAULT_POLICY, formatEvent } from '../core/notify';
 import { parseWalkthrough, serializeWalkthrough } from '../core/schema';
 import { Session } from '../core/session';
 import { McpHost } from '../core/tools';
-import { OpencodeBridge } from '../opencode/bridge';
+import { OpencodeBridge, extractSessionId } from '../opencode/bridge';
 import { FakeOpencode } from './fakeOpencode';
 
 const WT = {
@@ -185,6 +185,20 @@ test('a detour request round-trips: VS Code → opencode session → add_detour 
   assert.equal(session.questions.find((x) => x.id === q.id)?.detourId, out.detourId);
 });
 
+test('linking by pasted id, and from opencode via link_session', async () => {
+  assert.equal(extractSessionId('ses_B'), 'ses_B');
+  assert.equal(extractSessionId('http://localhost:4096/session/ses_Ab12?x=1'), 'ses_Ab12');
+  assert.equal(extractSessionId('nothing here'), undefined);
+  assert.equal((await bridge.verifySession('ses_B')).title, 'Other work');
+  await assert.rejects(bridge.verifySession('ses_nope'), /no session "ses_nope"/);
+
+  await bridge.setLink(undefined);
+  const r = await oc.callTool('link_session', {}, 'ses_B');
+  assert.ok(!r.isError, r.text);
+  await until(() => bridge.link?.id === 'ses_B', 'linked via tool');
+  await bridge.setLink('ses_A');
+});
+
 test('busy/idle of the linked session is tracked from the event stream', async () => {
   oc.emit('session.execution.started', { sessionID: 'ses_A' });
   await until(() => bridge.link?.busy === true, 'busy');
@@ -214,7 +228,10 @@ test('a claiming call from another session moves the link', async () => {
 test('session list, and starting a tutor session from VS Code', async () => {
   const list = await bridge.listSessions();
   assert.ok(list.some((s) => s.id === 'ses_A'));
-  const req = oc.requests.filter((r) => r.path === '/api/session' && r.method === 'GET').at(-1)!;
+  let req = oc.requests.filter((r) => r.path === '/api/session' && r.method === 'GET').at(-1)!;
+  assert.equal(req.query.get('directory'), null, 'all folders by default');
+  await bridge.listSessions(30, true);
+  req = oc.requests.filter((r) => r.path === '/api/session' && r.method === 'GET').at(-1)!;
   assert.equal(req.query.get('directory'), '/ws');
 
   const created = await bridge.createTutorSession();

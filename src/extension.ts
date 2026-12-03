@@ -13,7 +13,7 @@ import {
 } from './core/schema';
 import { DEFAULT_POLICY, NotifyPolicy } from './core/notify';
 import { Session } from './core/session';
-import { OpencodeBridge } from './opencode/bridge';
+import { OpencodeBridge, extractSessionId } from './opencode/bridge';
 import { ResolvedLocation, resolveLocation, toRelative, toUri, workspaceRoot } from './vscode/anchors';
 import { ExerciseTracker } from './vscode/exercise';
 import { PanelMessage, WalkthroughPanel } from './vscode/panel';
@@ -1534,21 +1534,63 @@ class Controller implements vscode.Disposable, McpHost {
       }
       return;
     }
-    type Item = vscode.QuickPickItem & { action: 'link' | 'new' | 'unlink'; id?: string };
-    const sessions = await bridge.listSessions();
-    const items: Item[] = [
+    type Item = vscode.QuickPickItem & { action: 'link' | 'new' | 'unlink' | 'none'; id?: string };
+    const qp = vscode.window.createQuickPick<Item>();
+    qp.title = 'Link this walkthrough to an opencode session';
+    qp.placeholder = 'Paste a session ID (ses_…), or pick a recent session';
+    qp.matchOnDetail = true;
+    qp.matchOnDescription = true;
+    const fixed: Item[] = [
       { label: '$(add) Start a new tutor session', description: 'creates an opencode session and asks it to tutor you', action: 'new' },
-      ...(bridge.link ? [{ label: '$(debug-disconnect) Unlink', action: 'unlink' as const }] : []),
-      { label: 'Sessions in this folder', kind: vscode.QuickPickItemKind.Separator, action: 'link' },
-      ...sessions.map((x) => ({
-        label: `${x.id === bridge.link?.id ? '$(link) ' : ''}${x.title || x.id}`,
-        description: [x.busy ? 'working' : '', x.updated ? new Date(x.updated).toLocaleString() : ''].filter(Boolean).join(' · '),
-        detail: x.id,
-        action: 'link' as const,
-        id: x.id,
-      })),
+      ...(bridge.link ? [{ label: '$(debug-disconnect) Unlink', description: bridge.link.title ?? bridge.link.id, action: 'unlink' as const }] : []),
+      {
+        label: '$(lightbulb) Or, in opencode: "link this session to Nautilus"',
+        description: 'the agent calls nautilus_link_session',
+        action: 'none',
+      },
     ];
-    const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Link this walkthrough to an opencode session' });
+    let recent: Item[] = [];
+    const update = () => {
+      const typed = extractSessionId(qp.value);
+      qp.items = [
+        ...(typed ? [{ label: `$(link) Link ${typed}`, description: 'session ID you entered', action: 'link' as const, id: typed, alwaysShow: true }] : []),
+        ...fixed,
+        ...(recent.length ? [{ label: 'Recent sessions (all folders)', kind: vscode.QuickPickItemKind.Separator, action: 'none' as const }] : []),
+        ...recent,
+      ];
+    };
+    qp.onDidChangeValue(update);
+    update();
+    qp.busy = true;
+    qp.show();
+    void bridge
+      .listSessions()
+      .then((sessions) => {
+        recent = sessions.map((x) => ({
+          label: `${x.id === bridge.link?.id ? '$(link) ' : ''}${x.title || x.id}`,
+          description: [x.busy ? 'working' : '', x.updated ? new Date(x.updated).toLocaleString() : '', x.directory ? x.directory.split(/[\\/]/).pop() : '']
+            .filter(Boolean)
+            .join(' · '),
+          detail: x.id,
+          action: 'link' as const,
+          id: x.id,
+        }));
+        update();
+      })
+      .catch((e) => this.log(`Listing opencode sessions failed: ${String(e)}`))
+      .finally(() => (qp.busy = false));
+
+    const pick = await new Promise<Item | undefined>((resolve) => {
+      qp.onDidAccept(() => {
+        const item = qp.selectedItems[0];
+        if (item && item.action !== 'none') {
+          resolve(item);
+          qp.hide();
+        }
+      });
+      qp.onDidHide(() => resolve(undefined));
+    });
+    qp.dispose();
     if (!pick) {
       return;
     }
@@ -1562,7 +1604,10 @@ class Controller implements vscode.Disposable, McpHost {
         await this.ctx.workspaceState.update(linkKey(file), undefined);
       }
     } else if (pick.id) {
-      await bridge.setLink(pick.id, { announce: true });
+      const found = await bridge.verifySession(pick.id); // throws a readable error if it doesn't exist
+      await bridge.setLink(found.id, { announce: true });
+      const where = found.directory && found.directory !== workspaceRoot()?.fsPath ? ` Note: it runs in ${found.directory}; the nautilus tools are offered to sessions in ${workspaceRoot()?.fsPath}.` : '';
+      void vscode.window.showInformationMessage(`Linked to "${found.title || found.id}".${where}`);
     }
   }
 
