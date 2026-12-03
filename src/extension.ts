@@ -21,6 +21,11 @@ import { EngineStatus } from './tts/kokoro';
 import { NarrationPlan, narrationPlan } from './core/speech';
 import { runKokoroSetup } from './vscode/kokoroSetup';
 import { SubtitlesView } from './vscode/subtitles';
+import { CHECKPOINT_SCHEME, ChangeDecorations, CheckpointContentProvider, openStepDiff } from './vscode/changes';
+import { GitCheckpoints } from './task/checkpoints';
+import { TaskHost, finalChange } from './core/tools';
+import { PLAN_STEP_ID } from './core/task';
+import { ChangedFile } from './core/schema';
 import { TtsEngine, TtsEnv, createTts, kokoroAvailability, readTtsConfig } from './vscode/tts';
 
 const WALKTHROUGH_GLOB = '**/*.walkthrough.json';
@@ -54,6 +59,15 @@ class Controller implements vscode.Disposable, McpHost {
   private lastWalkthrough?: NormalizedWalkthrough;
   private files: string[] = [];
   private readonly subtitles = new SubtitlesView();
+  private readonly changeDecorations = new ChangeDecorations();
+  private checkpoints?: GitCheckpoints;
+  private gitReady = false;
+  private lastSavedJson?: string;
+  private saveTimer?: ReturnType<typeof setTimeout>;
+  /** Step statuses last seen, to notify on transitions. */
+  private seenStatus = new Map<string, string>();
+  /** Live "changes so far" for learner-written steps. */
+  private liveChanges = new Map<string, ChangedFile[]>();
   private ttsStatus?: EngineStatus;
   private announced = new Set<string>();
   private bridge?: OpencodeBridge;
@@ -66,6 +80,9 @@ class Controller implements vscode.Disposable, McpHost {
     this.disposables.push(
       this.out,
       this.spotlight,
+      this.changeDecorations,
+      vscode.workspace.registerTextDocumentContentProvider(CHECKPOINT_SCHEME, new CheckpointContentProvider(() => this.checkpoints)),
+      vscode.workspace.onDidSaveTextDocument(() => this.refreshLiveChange()),
       this.status,
       vscode.window.registerWebviewViewProvider(WalkthroughPanel.viewId, this.panel, {
         webviewOptions: { retainContextWhenHidden: true },
@@ -90,7 +107,15 @@ class Controller implements vscode.Disposable, McpHost {
         }
       }),
     );
-    this.session.onChange((kind) => (kind === 'activate' ? void this.activateStep() : this.render()));
+    this.session.onChange((kind) => {
+      if (kind === 'activate') {
+        void this.activateStep();
+      } else {
+        this.render();
+      }
+      this.scheduleTaskSave();
+    });
+    void this.initGit();
     this.session.events.onListeningChange(() => this.render());
     this.status.command = `${WalkthroughPanel.viewId}.focus`;
     this.registerCommands();
@@ -144,12 +169,97 @@ class Controller implements vscode.Disposable, McpHost {
     return this.session.filePath;
   }
 
+  /** Guided tasks need git (per-step checkpoints); undefined otherwise. */
+  get task(): TaskHost | undefined {
+    const cp = this.checkpoints;
+    if (!cp || !this.gitReady) {
+      return undefined;
+    }
+    return {
+      checkpoint: (label) => cp.snapshot(`${this.taskRefPrefix()}/${label}`),
+      diff: (from) => cp.diff(from),
+      diffBetween: (from, to) => cp.diff(from, to),
+      saveTask: () => this.saveTask(),
+    };
+  }
+
+  private async initGit(): Promise<void> {
+    const root = workspaceRoot();
+    if (!root || root.scheme !== 'file') {
+      return;
+    }
+    this.checkpoints = new GitCheckpoints(root.fsPath);
+    this.gitReady = await this.checkpoints.isRepo();
+    if (!this.gitReady) {
+      this.log('Not a git repository: guided tasks are unavailable (they use git checkpoints for per-step diffs and reverts).');
+    }
+  }
+
+  private taskRefPrefix(): string {
+    const title = this.session.walkthrough?.title ?? 'task';
+    return `tasks/${slugify(title)}`;
+  }
+
+  /** Save a task walkthrough, choosing walkthroughs/tasks/<slug>.walkthrough.json for a new one. */
+  private async saveTask(): Promise<string | undefined> {
+    const wt = this.session.walkthrough;
+    if (!wt?.task) {
+      return undefined;
+    }
+    let target = this.session.filePath;
+    if (!target) {
+      const base = `walkthroughs/tasks/${slugify(wt.title)}`;
+      target = `${base}.walkthrough.json`;
+      for (let n = 2; await exists(toUri(target)); n++) {
+        target = `${base}-${n}.walkthrough.json`;
+      }
+    }
+    const saved = await this.save(target);
+    this.lastSavedJson = JSON.stringify(serializeWalkthrough(wt));
+    return saved;
+  }
+
+  /** Task progress is saved as it happens (only when the content changed). */
+  private scheduleTaskSave(): void {
+    const wt = this.session.walkthrough;
+    if (!wt?.task || !this.session.filePath) {
+      return;
+    }
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      const json = JSON.stringify(serializeWalkthrough(wt));
+      if (json !== this.lastSavedJson && wt === this.session.walkthrough) {
+        this.lastSavedJson = json;
+        void this.save().catch((e) => this.log(`Saving the task failed: ${String(e)}`));
+      }
+    }, 500);
+  }
+
+  /** Recompute "changes so far" for the learner's own step (on save). */
+  private refreshLiveChange(): void {
+    const st = this.session.currentStep;
+    const from = st?.task?.checkpoint;
+    if (!this.checkpoints || !st || !from || st.task!.status !== 'your_turn') {
+      return;
+    }
+    void this.checkpoints.diff(from).then((d) => {
+      this.liveChanges.set(st.id, d.files);
+      if (this.session.currentStep === st) {
+        this.changeDecorations.set(d.files);
+        this.render();
+      }
+    });
+  }
+
   agentCalled(sessionID: string, claim: boolean): void {
     this.bridge?.agentCalled(sessionID, claim);
   }
 
   extraState(): Record<string, unknown> {
     const b = this.bridge;
+    if (!this.gitReady) {
+      return { guidedTasks: 'unavailable: the workspace is not a git repository', ...(b ? { opencode: { state: b.state, linkedSession: b.link?.id } } : {}) };
+    }
     return b ? { opencode: { state: b.state, linkedSession: b.link?.id, learnerEventsArePushedToYou: !!b.link } } : {};
   }
 
@@ -257,6 +367,23 @@ class Controller implements vscode.Disposable, McpHost {
       }
       if (token !== this.activation) {
         return; // user moved on meanwhile
+      }
+    }
+    // Guided task step: highlight its change in the editor, and show it if nothing else is spotlighted.
+    const change = step.task?.change;
+    const live = ['awaiting_review', 'your_turn', 'agent_reviewing'].includes(step.task?.status ?? '');
+    this.changeDecorations.set(live ? change?.files : undefined);
+    if (step.task?.status === 'your_turn') {
+      this.refreshLiveChange();
+    }
+    if (!reveal && live && change) {
+      const first = this.changeDecorations.first(change.files);
+      if (first) {
+        try {
+          reveal = await resolveLocation({ path: first.path, lines: [first.line, first.line] });
+        } catch {
+          // file gone
+        }
       }
     }
     if (reveal) {
@@ -444,6 +571,7 @@ class Controller implements vscode.Disposable, McpHost {
     const step = s.currentStep;
     this.updateStatus();
     this.announceNotices();
+    this.announceTaskTransitions();
     const base = {
       mcp: this.mcp?.url,
       mcpError: this.mcpError,
@@ -482,6 +610,7 @@ class Controller implements vscode.Disposable, McpHost {
         complete: s.isStepComplete(st),
         detour: !!st.detour,
         ephemeral: st.ephemeral,
+        status: st.task?.status,
       })),
       stepComplete: step ? s.isStepComplete(step) : true,
       notices: s.notices.map((n) => ({ id: n.id, kind: n.kind, text: n.text, detourId: n.detourId })),
@@ -499,11 +628,32 @@ class Controller implements vscode.Disposable, McpHost {
           answerHtml: r(q.answer),
           detour: q.detourId ? { id: q.detourId, title: s.detour(q.detourId)?.title } : undefined,
         })),
+      task: wt.task && {
+        phase: wt.task.phase,
+        openDecisions: s.task.openDecisions().map((d) => d.id),
+        git: this.gitReady,
+        steps: s.task.buildSteps().map((st) => ({ id: st.id, title: st.title, author: st.task!.author ?? 'agent', status: st.task!.status, summaryHtml: ri(st.task!.summary ?? '') })),
+        prDescription: wt.task.prDescription,
+      },
       step: step && {
         id: step.id,
         title: step.title,
         ephemeral: step.ephemeral,
         detour: step.detour && this.detourModel(step.detour.id),
+        task: step.task && {
+          role: step.task.role,
+          author: step.task.author,
+          status: step.task.status,
+          files: step.task.files,
+          change: (step.task.change?.files ?? (step.task.status === 'your_turn' ? this.liveChanges.get(step.id) : undefined))?.map((f) => ({
+            path: f.path,
+            status: f.status,
+            added: f.added,
+            removed: f.removed,
+          })),
+          live: !step.task.change && step.task.status === 'your_turn',
+          thread: (step.task.thread ?? []).map((t) => ({ from: t.from, html: r(t.text) })),
+        },
         blocks: step.blocks.map((b, index) => {
           switch (b.type) {
             case 'narrate': {
@@ -551,6 +701,19 @@ class Controller implements vscode.Disposable, McpHost {
             }
             case 'command':
               return { type: 'command', index, label: b.label, command: b.command };
+            case 'decision': {
+              const a = s.task.decision(b.id);
+              return {
+                type: 'decision',
+                index,
+                id: b.id,
+                questionHtml: r(b.question),
+                options: b.options.map((o) => ({ label: o.label, detailHtml: r(o.detail), recommended: !!o.recommended })),
+                allowOther: b.allowOther !== false,
+                answer: a && { choice: a.choice, comment: a.comment },
+                locked: step.id === PLAN_STEP_ID && wt.task?.phase !== 'planning',
+              };
+            }
           }
         }),
       },
@@ -581,6 +744,44 @@ class Controller implements vscode.Disposable, McpHost {
       kept: d.kept,
       returnTitle: ret ? s.walkthrough!.steps.find((x) => x.id === ret)?.title : undefined,
     };
+  }
+
+  /** "Step ready for your review" toasts (the panel may be hidden, or the learner elsewhere). */
+  private announceTaskTransitions(): void {
+    const wt = this.session.walkthrough;
+    if (!wt?.task) {
+      this.seenStatus.clear();
+      return;
+    }
+    for (const st of this.session.task.buildSteps()) {
+      const key = `${wt.title}/${st.id}`;
+      const status = st.task!.status ?? '';
+      const before = this.seenStatus.get(key);
+      this.seenStatus.set(key, status);
+      if (before === undefined || before === status) {
+        continue;
+      }
+      const msg =
+        status === 'awaiting_review'
+          ? `Step "${st.title}" is ready for your review.`
+          : status === 'your_turn' && before !== 'agent_reviewing'
+            ? `Your turn: "${st.title}".`
+            : status === 'your_turn'
+              ? `Your agent reviewed "${st.title}": a few things to fix.`
+              : status === 'done' && before === 'agent_reviewing'
+                ? `Your agent approved "${st.title}".`
+                : undefined;
+      if (msg) {
+        void vscode.window.showInformationMessage(`Nautilus: ${msg}`, 'Show').then((pick) => {
+          if (pick) {
+            this.panel.reveal();
+            if (this.session.currentStep?.id !== st.id && this.session.walkthrough === wt) {
+              this.session.goto(st.id, 'user');
+            }
+          }
+        });
+      }
+    }
   }
 
   /** Surface "detour ready" outside the panel too (it may be hidden). */
@@ -707,6 +908,95 @@ class Controller implements vscode.Disposable, McpHost {
       case 'copyAgentPrompt':
         await vscode.env.clipboard.writeText(this.agentPrompt(m.block));
         void vscode.window.showInformationMessage('Prompt copied. Paste it into your agent.');
+        return;
+      // ------------------------------------------------------ guided tasks
+      case 'setAuthor':
+        s.task.setAuthor(m.stepId, m.author);
+        return;
+      case 'decide':
+        if (step) {
+          s.task.answerDecision(step.id, m.decisionId, { choice: m.choice, comment: m.comment });
+        }
+        return;
+      case 'approvePlan': {
+        const cp = this.task;
+        if (!cp) {
+          throw new Error('Guided tasks need a git repository.');
+        }
+        s.task.approvePlan(await cp.checkpoint('baseline'), m.comment);
+        return;
+      }
+      case 'requestPlanChanges':
+        s.task.requestPlanChanges(m.comment);
+        return;
+      case 'approveStep':
+        if (step) {
+          s.task.approveStep(step.id, await finalChange(this, step.id));
+        }
+        return;
+      case 'requestChanges':
+        if (step) {
+          s.task.requestChanges(step.id, m.comment);
+        }
+        return;
+      case 'submitStep': {
+        const from = step?.task?.checkpoint;
+        if (!step || !from || !this.checkpoints) {
+          return;
+        }
+        const d = await this.checkpoints.diff(from);
+        if (!d.files.length) {
+          const go = await vscode.window.showWarningMessage('No changes since this step started. Submit anyway?', 'Submit');
+          if (!go) {
+            return;
+          }
+        }
+        s.task.submitYourChange(step.id, { from, files: d.files }, d.patch, m.note);
+        return;
+      }
+      case 'revertStep': {
+        const from = step?.task?.checkpoint;
+        if (!step || !from || !this.checkpoints) {
+          return;
+        }
+        const d = await this.checkpoints.diff(from);
+        const list = d.files.map((f) => `${f.status === 'added' ? 'delete' : 'restore'} ${f.path}`).join('\n');
+        const go = await vscode.window.showWarningMessage(
+          `Revert "${step.title}"?`,
+          { modal: true, detail: d.files.length ? `These files go back to how they were before the step:\n\n${list}` : 'No files changed since the step started.' },
+          'Revert',
+        );
+        if (go !== 'Revert') {
+          return;
+        }
+        const restored = await this.checkpoints.restore(from);
+        s.task.reverted(step.id, restored, m.comment);
+        return;
+      }
+      case 'openDiff': {
+        const st = s.walkthrough?.steps.find((x) => x.id === m.stepId);
+        const change = st?.task?.change;
+        const from = change?.from ?? st?.task?.checkpoint;
+        if (!st || !from) {
+          return;
+        }
+        const file = change?.files.find((f) => f.path === m.path) ?? { path: m.path };
+        if (change?.to) {
+          await vscode.commands.executeCommand(
+            'vscode.diff',
+            checkpointUriOf(from, m.path),
+            checkpointUriOf(change.to, m.path),
+            `${m.path} (${st.title})`,
+            { preview: true },
+          );
+        } else {
+          await openStepDiff(from, file, st.title);
+        }
+        return;
+      }
+      case 'copyPr':
+        await vscode.env.clipboard.writeText(s.walkthrough?.task?.prDescription ?? '');
+        void vscode.window.showInformationMessage('PR description copied.');
         return;
       case 'link':
         return this.openLink(m.href);
@@ -897,13 +1187,27 @@ class Controller implements vscode.Disposable, McpHost {
     if (!pick) {
       return;
     }
-    const src = vscode.Uri.joinPath(this.ctx.extensionUri, 'skills', 'nautilus-walkthrough', 'SKILL.md');
-    const dest = vscode.Uri.joinPath(root, pick.label, 'nautilus-walkthrough', 'SKILL.md');
-    await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(dest, '..'));
-    await vscode.workspace.fs.copy(src, dest, { overwrite: true });
-    const open = await vscode.window.showInformationMessage(`Installed the skill to ${toRelative(dest)}.`, 'Open');
+    const skills = await vscode.window.showQuickPick(
+      [
+        { label: 'nautilus-walkthrough', description: 'learning walkthroughs and tutoring', picked: true },
+        { label: 'nautilus-guided-task', description: 'guided tasks: turn a plan into reviewed steps (for the planner agent)', picked: true },
+      ],
+      { canPickMany: true, placeHolder: 'Which skills?' },
+    );
+    if (!skills?.length) {
+      return;
+    }
+    const installed: vscode.Uri[] = [];
+    for (const skill of skills) {
+      const src = vscode.Uri.joinPath(this.ctx.extensionUri, 'skills', skill.label, 'SKILL.md');
+      const dest = vscode.Uri.joinPath(root, pick.label, skill.label, 'SKILL.md');
+      await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(dest, '..'));
+      await vscode.workspace.fs.copy(src, dest, { overwrite: true });
+      installed.push(dest);
+    }
+    const open = await vscode.window.showInformationMessage(`Installed ${installed.map(toRelative).join(', ')}.`, 'Open');
     if (open) {
-      await vscode.window.showTextDocument(dest);
+      await vscode.window.showTextDocument(installed[0]);
     }
   }
 
@@ -1051,6 +1355,29 @@ class Controller implements vscode.Disposable, McpHost {
     void this.bridge?.stop();
     this.disposables.forEach((d) => d.dispose());
   }
+}
+
+function slugify(title: string): string {
+  return (
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'task'
+  );
+}
+
+async function exists(uri: vscode.Uri): Promise<boolean> {
+  try {
+    await vscode.workspace.fs.stat(uri);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function checkpointUriOf(commit: string, path: string): vscode.Uri {
+  return vscode.Uri.from({ scheme: CHECKPOINT_SCHEME, path: `/${commit}/${path}` });
 }
 
 function describeLoc(loc: { path: string; symbol?: string; match?: string; lines?: [number, number] }): string {

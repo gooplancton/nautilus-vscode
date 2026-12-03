@@ -9,6 +9,7 @@
  * to where they were.
  */
 import { EventQueue } from './events';
+import { TaskOps } from './task';
 import {
   Block,
   ExerciseBlock,
@@ -97,6 +98,19 @@ const MAX_NOTICES = 5;
 export class Session {
   readonly events = new EventQueue();
 
+  /** Guided-task operations (writing new code step by step). */
+  readonly task: TaskOps = new TaskOps({
+    wt: () => this.wt,
+    start: (wt) => this.load(wt, { origin: 'agent' }),
+    show: (id) => {
+      this.detourReturn = undefined;
+      this.moveTo(this.indexOf(id), 'agent');
+    },
+    emit: (k) => this.emit(k),
+    push: (e) => this.events.push(e),
+    currentStepId: () => this.currentStep?.id,
+  });
+
   private wt: NormalizedWalkthrough | undefined;
   private _filePath: string | undefined;
   private _index = 0;
@@ -161,6 +175,12 @@ export class Session {
 
   /** True when every quiz/exercise of the step has been completed. */
   isStepComplete(step: NormalizedStep): boolean {
+    if (step.task?.role === 'build') {
+      return step.task.status === 'done';
+    }
+    if (step.task?.role === 'plan') {
+      return !!this.wt?.task && this.wt.task.phase !== 'planning';
+    }
     return step.blocks.every((b, i) => {
       if (b.type === 'quiz') {
         const p = this.quizProgress(step.id, i);
@@ -716,6 +736,21 @@ export class Session {
         complete: this.isStepComplete(s),
       })),
       detours: this.detours(),
+      task: wt.task && {
+        brief: wt.task.brief,
+        acceptance: wt.task.acceptance,
+        phase: wt.task.phase,
+        decisions: wt.task.decisions,
+        steps: this.task.buildSteps().map((st) => ({
+          id: st.id,
+          title: st.title,
+          author: st.task!.author,
+          status: st.task!.status,
+          files: st.task!.change?.files.map((f) => `${f.path} (+${f.added} -${f.removed})`),
+          lastComment: st.task!.thread?.at(-1),
+        })),
+        nextPlanned: this.task.nextPlanned()?.id,
+      },
       progress: {
         quizzes: [...this.quiz.entries()].map(([k, v]) => ({ key: k, ...v })),
         exercises: [...this.exercise.entries()]

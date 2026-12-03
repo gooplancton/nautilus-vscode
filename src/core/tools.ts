@@ -6,7 +6,19 @@
  */
 import { z } from 'zod';
 import { AGENT_PROTOCOL } from './guide';
-import { BlockSchema, NormalizedWalkthrough, StepSchema, WalkthroughSchema, parseWalkthrough, walkthroughJsonSchema } from './schema';
+import {
+  BlockSchema,
+  ChangedFile,
+  DecisionBlockSchema,
+  HighlightBlockSchema,
+  NarrationLineSchema,
+  NormalizedWalkthrough,
+  StepSchema,
+  TASK_AUTHORS,
+  WalkthroughSchema,
+  parseWalkthrough,
+  walkthroughJsonSchema,
+} from './schema';
 import { Session } from './session';
 
 export interface McpHost {
@@ -26,7 +38,21 @@ export interface McpHost {
   agentCalled?(sessionID: string, claim: boolean): void;
   /** Extra state merged into get_state (e.g. the opencode link). */
   extraState?(): Record<string, unknown>;
+  /** Guided-task support; tasks are unavailable without it. */
+  task?: TaskHost;
   log(message: string): void;
+}
+
+/** Checkpoints and persistence for guided tasks (git in the extension). */
+export interface TaskHost {
+  /** Snapshot the working tree; returns a checkpoint id. */
+  checkpoint(label: string): Promise<string>;
+  /** Changes since a checkpoint, until now. */
+  diff(from: string): Promise<{ files: ChangedFile[]; patch: string }>;
+  /** Changes between two checkpoints. */
+  diffBetween(from: string, to: string): Promise<{ files: ChangedFile[]; patch: string }>;
+  /** Save the task walkthrough (choosing a file for a new task); returns the path. */
+  saveTask(): Promise<string | undefined>;
 }
 
 export interface ToolContext {
@@ -212,6 +238,131 @@ export function defineTools(host: McpHost): ToolDef[] {
         return { currentStep: s.currentStep?.id, detours: s.detours() };
       },
     },
+    // ------------------------------------------------------------ guided tasks
+    {
+      name: 'propose_plan',
+      description:
+        'Guided task (writing new code step by step with the learner): show the implementation plan in VS Code for approval. Creates the task walkthrough (or revises the plan of the current one; started/done steps are kept) and links it to your session. After calling this, STOP: do not write code until a plan_approved message arrives (decisions and step authors may have changed).',
+      input: {
+        title: z.string().describe('Task title, e.g. "Add retry to payment capture".'),
+        brief: z.string().describe('The task as given, and the approach in a few sentences (Markdown).'),
+        acceptance: z.array(z.string()).optional().describe('What "done" means, as checkable statements.'),
+        steps: z
+          .array(
+            z.object({
+              id: z.string().describe('Stable kebab-case id, e.g. "retry-policy".'),
+              title: z.string(),
+              author: z.enum(TASK_AUTHORS).optional().describe('agent (default): you write, they review. you: the learner writes, you review. pair: you write a skeleton with TODOs, they complete it.'),
+              summary: z.string().describe('What this step changes and why (Markdown, 1-3 sentences).'),
+              files: z.array(z.string()).optional().describe('Files it will touch.'),
+            }),
+          )
+          .min(1)
+          .describe('3-8 small, reviewable steps in the order they will be built. Each should leave the code compiling.'),
+        decisions: z
+          .array(DecisionBlockSchema.omit({ type: true }))
+          .optional()
+          .describe('Real choices for the learner to make before you start (approach, naming, where code lives). Mark your recommendation.'),
+        narration: z.array(NarrationLineSchema).optional().describe('Short spoken overview of the approach (lines of { say, show }).'),
+        touchpoints: HighlightBlockSchema.shape.targets.optional().describe('Places in the code that will change ({ at, note }), highlighted in the editor.'),
+      },
+      claims: true,
+      run: async (args) => {
+        requireTaskHost(host);
+        const r = s.task.proposePlan(args);
+        const file = await host.task!.saveTask();
+        return {
+          ...r,
+          file,
+          next: 'Wait for the learner: a plan_approved or plan_changes_requested message will arrive. Do not write code yet.',
+        };
+      },
+    },
+    {
+      name: 'begin_step',
+      description:
+        "Guided task: start the next step. Takes a checkpoint (so the step's diff and revert are exact) and moves the learner to it. Optionally add blocks: a spotlight on where the code will go, short narration (lines), a decision. For agent/pair steps, then write the code and call present_change. For learner-written steps (author: you), do NOT write the code: give hints/spotlights here and wait for their submission.",
+      input: {
+        stepId: z.string(),
+        blocks: z.array(BlockSchema).optional().describe('Shown on the step under its summary (replaces earlier step blocks).'),
+      },
+      run: async ({ stepId, blocks }) => {
+        requireTaskHost(host);
+        const checkpoint = await host.task!.checkpoint(`${stepId}-${Date.now()}`);
+        const t = s.task.beginStep(stepId, checkpoint, blocks);
+        await host.task!.saveTask();
+        return {
+          status: t.status,
+          next:
+            t.author === 'you'
+              ? 'The learner writes this step. Do not edit the code; wait for a your_change_submitted message, then review_step.'
+              : 'Write the code for this step only, then call present_change.',
+        };
+      },
+    },
+    {
+      name: 'present_change',
+      description:
+        "Guided task: show the step's change to the learner. Nautilus computes the diff since begin_step and highlights it in the editor. Pass blocks explaining it: narration lines (say/show) on what changed and why, optionally a spotlight on the key part and a quick quiz. For pair steps, explain the TODOs the learner must complete. Then STOP and wait for change_approved / changes_requested / step_reverted (or your_change_submitted for pair steps).",
+      input: {
+        stepId: z.string(),
+        blocks: z.array(BlockSchema).optional().describe('Explanation shown on the step (replaces earlier step blocks).'),
+      },
+      run: async ({ stepId, blocks }) => {
+        requireTaskHost(host);
+        const step = s.walkthrough?.steps.find((x) => x.id === stepId);
+        const from = step?.task?.checkpoint;
+        if (!from) {
+          throw new Error(`Step "${stepId}" has no checkpoint; call begin_step first.`);
+        }
+        const d = await host.task!.diff(from);
+        const t = s.task.presentChange(stepId, { from, files: d.files }, blocks);
+        await host.task!.saveTask();
+        return {
+          status: t.status,
+          files: d.files.map((f) => `${f.status} ${f.path} (+${f.added} -${f.removed})`),
+          warning: d.files.length ? undefined : 'No files changed since begin_step. Is that intended?',
+          next: 'Stop here and wait for the learner.',
+        };
+      },
+    },
+    {
+      name: 'review_step',
+      description: "Guided task: your verdict on the learner's submitted change (after your_change_submitted). Approved → the step is done; otherwise it goes back to them with your feedback.",
+      input: {
+        stepId: z.string(),
+        approved: z.boolean(),
+        feedback: z.string().describe('Markdown: what is good, what to fix (nudge, don\'t rewrite it for them).'),
+      },
+      run: async ({ stepId, approved, feedback }) => {
+        requireTaskHost(host);
+        s.task.reviewStep(stepId, approved, feedback, approved ? await finalChange(host, stepId) : undefined);
+        await host.task!.saveTask();
+        const next = s.task.nextPlanned();
+        return {
+          status: s.task.status(stepId),
+          next: approved ? (next ? `Call begin_step for "${next.id}".` : 'All steps done: call finish_task.') : 'Wait for their next submission.',
+        };
+      },
+    },
+    {
+      name: 'finish_task',
+      description:
+        'Guided task: all steps are done. Adds a wrap-up step with the whole change since the plan was approved, your short narrated summary (what was built, how it fits, what to watch), optionally a 1-2 question quiz on the new code, and a PR description the learner can copy.',
+      input: {
+        narration: z.array(NarrationLineSchema).optional(),
+        blocks: z.array(BlockSchema).optional().describe('E.g. a quiz on the new code, a command to run the tests.'),
+        prDescription: z.string().describe('PR description in Markdown: summary, changes, how to test.'),
+      },
+      run: async ({ narration, blocks, prDescription }) => {
+        requireTaskHost(host);
+        const baseline = s.walkthrough?.task?.baseline;
+        const d = baseline ? await host.task!.diff(baseline) : undefined;
+        s.task.finish({ narration, blocks, prDescription }, d && baseline ? { from: baseline, files: d.files } : undefined);
+        const file = await host.task!.saveTask();
+        return { file, files: d?.files.map((f) => f.path) };
+      },
+    },
     {
       name: 'save_walkthrough',
       description: 'Write the current walkthrough to disk (ephemeral live steps are dropped).',
@@ -282,6 +433,23 @@ export function defineTools(host: McpHost): ToolDef[] {
       },
     },
   ];
+}
+
+/** Exact change of a finished step: its checkpoint → a new end checkpoint. */
+export async function finalChange(host: McpHost, stepId: string): Promise<{ from: string; to: string; files: ChangedFile[] } | undefined> {
+  const from = host.session.walkthrough?.steps.find((x) => x.id === stepId)?.task?.checkpoint;
+  if (!from || !host.task) {
+    return undefined;
+  }
+  const to = await host.task.checkpoint(`${stepId}-end-${Date.now()}`);
+  const d = await host.task.diffBetween(from, to);
+  return { from, to, files: d.files };
+}
+
+function requireTaskHost(host: McpHost): void {
+  if (!host.task) {
+    throw new Error('Guided tasks are not available here (they need a git repository in the VS Code workspace).');
+  }
 }
 
 export type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };

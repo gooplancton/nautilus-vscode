@@ -122,13 +122,18 @@
     const header = h(
       'header',
       {},
-      h('div', { class: 'row' }, h('span', { class: 'wt-title', title: m.file ?? '' }, m.title), h('button', { class: 'icon', title: 'Close walkthrough', onclick: () => post({ kind: 'close' }) }, '✕')),
+      h(
+        'div',
+        { class: 'row' },
+        h('span', { class: 'wt-title', title: m.file ?? '' }, m.task ? h('span', { class: 'task-tag' }, 'Task') : null, m.title),
+        h('button', { class: 'icon', title: 'Close walkthrough', onclick: () => post({ kind: 'close' }) }, '✕'),
+      ),
       h(
         'div',
         { class: 'progress', title: `Step ${m.mainIndex + 1} of ${m.count}` },
         m.steps.map((s) =>
           h('button', {
-            class: `pip ${s.index === m.index ? 'current' : ''} ${s.complete ? 'done' : ''} ${s.detour ? 'detour' : ''} ${s.ephemeral ? 'live' : ''}`,
+            class: `pip ${s.index === m.index ? 'current' : ''} ${s.complete ? 'done' : ''} ${s.detour ? 'detour' : ''} ${s.ephemeral ? 'live' : ''} ${s.status ? `st-${s.status}` : ''}`,
             title: s.title,
             onclick: () => post({ kind: 'nav', target: s.index }),
           }),
@@ -176,6 +181,7 @@
       h('h2', { class: `step-title ${d ? 'in-detour' : ''}` }, step.title),
       m.mainIndex === 0 && !d && m.description ? md(m.description, 'md description') : null,
       blocks,
+      step.task ? taskView(step, m) : null,
       d && !d.kept && d.position === d.count ? keepView(d) : null,
       nav,
       m.ttsStatus ? h('div', { class: 'muted small tts-status' }, `🔊 ${m.ttsStatus}`) : null,
@@ -276,6 +282,8 @@
         return quizView(b, step, m);
       case 'exercise':
         return exerciseView(b, step, m);
+      case 'decision':
+        return decisionView(b);
       case 'command':
         return h(
           'section',
@@ -296,6 +304,209 @@
       out[out.length - 1].push({ seg, i });
     });
     return out;
+  }
+
+  // ---------------------------------------------------------- decisions
+
+  function decisionView(b) {
+    const key = `decision:${b.id}`;
+    const draft = drafts[key] ?? {};
+    const chosen = b.answer?.choice;
+    const body = [h('div', { class: 'block-label' }, 'Decision'), md(b.questionHtml)];
+    const pick = (choice) => {
+      const comment = drafts[key]?.comment;
+      post({ kind: 'decide', decisionId: b.id, choice, comment });
+    };
+    body.push(
+      h(
+        'div',
+        { class: 'options' },
+        b.options.map((o) =>
+          h(
+            'button',
+            {
+              class: `choice ${chosen === o.label ? 'chosen' : ''}`,
+              disabled: b.locked,
+              onclick: () => pick(o.label),
+            },
+            h('span', { class: 'choice-label' }, o.label, o.recommended ? h('span', { class: 'rec' }, 'recommended') : null),
+            o.detailHtml ? md(o.detailHtml, 'md choice-detail') : null,
+          ),
+        ),
+      ),
+    );
+    if (b.allowOther && !b.locked) {
+      const ta = h('textarea', {
+        rows: 2,
+        placeholder: 'Another option, or a note for your choice…',
+        value: draft.comment ?? b.answer?.comment ?? '',
+        oninput: (e) => { drafts[key] = { ...drafts[key], comment: e.target.value }; saveDrafts(); },
+      });
+      body.push(ta, h('button', { class: 'secondary', onclick: () => {
+        const text = /** @type {HTMLTextAreaElement} */ (ta).value.trim();
+        if (text) post({ kind: 'decide', decisionId: b.id, choice: chosen && !b.options.some((o) => o.label === text) ? chosen : text, comment: text });
+      } }, chosen ? 'Update note' : 'Use this instead'));
+    }
+    if (chosen) body.push(h('div', { class: 'status ok' }, `✓ ${chosen}`));
+    return h('section', { class: 'block decision' }, body);
+  }
+
+  // -------------------------------------------------------- guided tasks
+
+  const AUTHORS = { agent: '🤖 agent writes', you: '✍ you write', pair: '🤝 pair' };
+  const NEXT_AUTHOR = { agent: 'you', you: 'pair', pair: 'agent' };
+  const STATUS = {
+    planned: ['○', 'planned'],
+    agent_working: ['◐', 'agent working'],
+    awaiting_review: ['●', 'ready for review'],
+    your_turn: ['✍', 'your turn'],
+    agent_reviewing: ['◐', 'agent reviewing'],
+    done: ['✓', 'done'],
+  };
+
+  function taskView(step, m) {
+    const t = step.task;
+    if (t.role === 'plan') return planView(m);
+    if (t.role === 'wrapup') return wrapupView(step, m);
+    return buildView(step, m);
+  }
+
+  function planView(m) {
+    const task = m.task;
+    const planning = task.phase === 'planning';
+    const list = h(
+      'ol',
+      { class: 'plan-steps' },
+      task.steps.map((st) =>
+        h(
+          'li',
+          { class: `plan-step st-${st.status}` },
+          h(
+            'div',
+            { class: 'row' },
+            h('button', { class: 'link-btn plan-step-title', onclick: () => post({ kind: 'nav', target: st.id }) }, st.title),
+            planning && st.status === 'planned'
+              ? h('button', { class: `author-chip a-${st.author}`, title: 'Click to change who writes this step', onclick: () => post({ kind: 'setAuthor', stepId: st.id, author: NEXT_AUTHOR[st.author] }) }, AUTHORS[st.author])
+              : h('span', { class: `author-chip a-${st.author} static` }, AUTHORS[st.author]),
+          ),
+          md(st.summaryHtml, 'md plan-summary'),
+          !planning ? h('div', { class: 'muted small' }, `${STATUS[st.status]?.[0] ?? ''} ${STATUS[st.status]?.[1] ?? ''}`) : null,
+        ),
+      ),
+    );
+    const parts = [h('div', { class: 'block-label' }, `Plan · ${task.steps.length} steps`), list];
+    if (!task.git) parts.push(h('div', { class: 'warn' }, '⚠ This workspace is not a git repository: step diffs and reverts are unavailable.'));
+    if (planning) {
+      const key = 'plan-comment';
+      const ta = h('textarea', {
+        rows: 2,
+        placeholder: 'Comments on the plan (optional for approval, required to request changes)…',
+        value: drafts[key] ?? '',
+        oninput: (e) => { drafts[key] = e.target.value; saveDrafts(); },
+      });
+      const open = task.openDecisions.length;
+      parts.push(
+        ta,
+        open ? h('div', { class: 'muted small' }, `Make ${open} decision${open > 1 ? 's' : ''} above first.`) : null,
+        h(
+          'div',
+          { class: 'actions' },
+          h('button', { disabled: open > 0, onclick: () => { post({ kind: 'approvePlan', comment: /** @type {any} */ (ta).value.trim() || undefined }); delete drafts[key]; saveDrafts(); } }, 'Approve plan & start'),
+          h('button', { class: 'secondary', onclick: () => {
+            const c = /** @type {any} */ (ta).value.trim();
+            if (c) { post({ kind: 'requestPlanChanges', comment: c }); delete drafts[key]; saveDrafts(); }
+          } }, 'Request changes'),
+        ),
+      );
+    } else {
+      parts.push(h('div', { class: 'status ok' }, task.phase === 'done' ? '✓ Task complete' : '✓ Plan approved'));
+    }
+    return h('section', { class: 'block task-plan' }, parts);
+  }
+
+  function changeList(step, files, title) {
+    if (!files?.length) return null;
+    return h(
+      'div',
+      { class: 'changes' },
+      h('div', { class: 'block-label' }, title),
+      files.map((f) =>
+        h(
+          'button',
+          { class: `change-file ${f.status}`, title: 'Open diff', onclick: () => post({ kind: 'openDiff', stepId: step.id, path: f.path }) },
+          h('span', { class: 'change-path' }, `${f.status === 'added' ? '+ ' : f.status === 'deleted' ? '− ' : ''}${f.path}`),
+          h('span', { class: 'change-stat' }, h('span', { class: 'plus' }, `+${f.added}`), ' ', h('span', { class: 'minus' }, `−${f.removed}`)),
+        ),
+      ),
+    );
+  }
+
+  function buildView(step, m) {
+    const t = step.task;
+    const linked = m.opencode?.state === 'connected' && m.opencode.link;
+    const banner = {
+      planned: m.task.phase === 'planning' ? 'Planned. Approve the plan to start.' : 'Planned. Your agent starts it after the current step.',
+      agent_working: linked?.busy ? '🤖 Your agent is writing this step…' : '🤖 Waiting for your agent to write this step.',
+      awaiting_review: '👀 Review this change, then approve it or ask for changes.',
+      your_turn: t.author === 'pair' ? '✍ Your turn: complete the TODOs in the skeleton, then submit.' : '✍ Your turn: implement this step, then submit it for review.',
+      agent_reviewing: '⏳ Your agent is reviewing your change…',
+      done: '✓ Done',
+    }[t.status];
+    const parts = [h('div', { class: `task-banner st-${t.status}` }, h('span', { class: `author-chip a-${t.author} static` }, AUTHORS[t.author]), ' ', banner)];
+    parts.push(changeList(step, t.change, t.live ? 'Your changes so far (on save)' : t.status === 'done' ? 'Change' : 'Changed files'));
+    if (t.thread.length) {
+      parts.push(h('div', { class: 'thread' }, t.thread.map((c) => h('div', { class: `comment from-${c.from}` }, h('strong', {}, c.from === 'you' ? 'You' : 'Agent'), md(c.html)))));
+    }
+    const key = `task:${step.id}`;
+    const ta = (placeholder) => h('textarea', {
+      rows: 2,
+      placeholder,
+      value: drafts[key] ?? '',
+      oninput: (e) => { drafts[key] = e.target.value; saveDrafts(); },
+    });
+    const take = (el) => { const v = /** @type {any} */ (el).value.trim(); delete drafts[key]; saveDrafts(); return v; };
+    if (t.status === 'awaiting_review') {
+      const box = ta('What should change? (for "Request changes")');
+      parts.push(
+        box,
+        h(
+          'div',
+          { class: 'actions' },
+          h('button', { onclick: () => post({ kind: 'approveStep' }) }, 'Approve ✓'),
+          h('button', { class: 'secondary', onclick: () => { const c = take(box); if (c) post({ kind: 'requestChanges', comment: c }); } }, 'Request changes'),
+          h('button', { class: 'secondary danger', title: "Restore the step's files to how they were before it", onclick: () => post({ kind: 'revertStep', comment: take(box) || undefined }) }, 'Revert step'),
+        ),
+      );
+    } else if (t.status === 'your_turn') {
+      const box = ta('Optional note for your reviewer…');
+      parts.push(
+        t.files?.length ? h('div', { class: 'muted small' }, `Expected files: ${t.files.join(', ')}`) : null,
+        box,
+        h(
+          'div',
+          { class: 'actions' },
+          h('button', { onclick: () => post({ kind: 'submitStep', note: take(box) || undefined }) }, 'Submit for review'),
+          h('button', { class: 'secondary danger', title: "Restore the step's files to how they were before it", onclick: () => post({ kind: 'revertStep', comment: take(box) || undefined }) }, 'Revert step'),
+        ),
+      );
+    }
+    return h('section', { class: 'block task-step' }, parts);
+  }
+
+  function wrapupView(step, m) {
+    return h(
+      'section',
+      { class: 'block task-step' },
+      changeList(step, step.task.change, 'Everything this task changed'),
+      m.task.prDescription
+        ? h(
+            'div',
+            { class: 'pr' },
+            h('div', { class: 'row' }, h('div', { class: 'block-label' }, 'PR description'), h('button', { class: 'secondary', onclick: () => post({ kind: 'copyPr' }) }, 'Copy')),
+            h('pre', {}, m.task.prDescription),
+          )
+        : null,
+    );
   }
 
   function quizView(b, step, m) {

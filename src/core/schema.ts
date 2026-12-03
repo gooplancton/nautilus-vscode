@@ -175,6 +175,24 @@ export const CommandBlockSchema = z
   })
   .describe('A button that runs a shell command in the integrated terminal (always user-initiated).');
 
+export const DecisionBlockSchema = z
+  .object({
+    type: z.literal('decision'),
+    id: z.string().regex(/^[A-Za-z0-9_.-]+$/).describe('Stable id, used to report the choice.'),
+    question: markdown('The decision to make, e.g. "Where should the retry policy live?"'),
+    options: z
+      .array(
+        z.object({
+          label: z.string().describe('Short option name.'),
+          detail: z.string().optional().describe('Trade-offs of this option (Markdown).'),
+          recommended: z.boolean().optional().describe("The agent's recommendation."),
+        }),
+      )
+      .min(2),
+    allowOther: z.boolean().optional().describe('Let the learner describe another option. Default true.'),
+  })
+  .describe('A choice for the learner (approach, naming, trade-off). The answer is sent to the agent.');
+
 export const BlockSchema = z.discriminatedUnion('type', [
   NarrateBlockSchema,
   MarkdownBlockSchema,
@@ -183,6 +201,7 @@ export const BlockSchema = z.discriminatedUnion('type', [
   QuizBlockSchema,
   ExerciseBlockSchema,
   CommandBlockSchema,
+  DecisionBlockSchema,
 ]);
 
 export type Block = z.infer<typeof BlockSchema>;
@@ -192,6 +211,7 @@ export type HighlightBlock = z.infer<typeof HighlightBlockSchema>;
 export type QuizBlock = z.infer<typeof QuizBlockSchema>;
 export type ExerciseBlock = z.infer<typeof ExerciseBlockSchema>;
 export type CommandBlock = z.infer<typeof CommandBlockSchema>;
+export type DecisionBlock = z.infer<typeof DecisionBlockSchema>;
 
 /**
  * Detours are optional side trips hanging off a main-path step: consecutive
@@ -207,6 +227,44 @@ export const DetourRefSchema = z.object({
 
 export type DetourRef = z.infer<typeof DetourRefSchema>;
 
+export const TASK_AUTHORS = ['agent', 'you', 'pair'] as const;
+export type TaskAuthor = (typeof TASK_AUTHORS)[number];
+
+/**
+ * planned → (agent: begin_step) → agent_working → (present_change) → awaiting_review → approved: done
+ *                                                                   ↘ changes requested: agent_working
+ * you:  begin_step → your_turn → (learner submits) → agent_reviewing → (review_step) → done | your_turn
+ * pair: begin_step → agent_working → present_change (skeleton) → your_turn → … as "you"
+ */
+export const TASK_STATUSES = ['planned', 'agent_working', 'awaiting_review', 'your_turn', 'agent_reviewing', 'done'] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export const ChangedFileSchema = z.object({
+  path: z.string(),
+  status: z.enum(['added', 'modified', 'deleted']),
+  added: z.number(),
+  removed: z.number(),
+  addedRanges: z.array(z.tuple([z.number(), z.number()])).optional(),
+});
+
+export type ChangedFile = z.infer<typeof ChangedFileSchema>;
+
+export const StepTaskSchema = z
+  .object({
+    role: z.enum(['plan', 'build', 'wrapup']),
+    author: z.enum(TASK_AUTHORS).optional().describe('Who writes this step: agent (you review), you (the learner writes), pair (agent skeleton, learner fills in).'),
+    status: z.enum(TASK_STATUSES).optional(),
+    summary: z.string().optional().describe('What this step changes and why (Markdown).'),
+    files: z.array(z.string()).optional().describe('Files this step is expected to touch.'),
+    /** Managed by Nautilus: */
+    checkpoint: z.string().optional(),
+    change: z.object({ files: z.array(ChangedFileSchema), from: z.string(), to: z.string().optional() }).optional(),
+    thread: z.array(z.object({ from: z.enum(['you', 'agent']), text: z.string() })).optional(),
+  })
+  .describe('Guided-task metadata of a step.');
+
+export type StepTask = z.infer<typeof StepTaskSchema>;
+
 export const StepSchema = z
   .object({
     id: z
@@ -219,6 +277,7 @@ export const StepSchema = z
     detour: DetourRefSchema.optional().describe(
       'Marks this step as part of a detour (an optional side trip) instead of the main path. Normally set by add_detour.',
     ),
+    task: StepTaskSchema.optional(),
   })
   .describe('One step of the walkthrough.');
 
@@ -230,6 +289,18 @@ export const WalkthroughSchema = z
     version: z.literal(1).optional().describe('Schema version (1).'),
     title: z.string(),
     description: z.string().optional().describe('What the learner will understand by the end (Markdown).'),
+    task: z
+      .object({
+        brief: z.string().describe('The task, as given (Markdown).'),
+        acceptance: z.array(z.string()).optional().describe('What "done" means.'),
+        phase: z.enum(['planning', 'building', 'done']),
+        /** Checkpoint taken when the plan was approved (the whole task's diff base). */
+        baseline: z.string().optional(),
+        decisions: z.record(z.string(), z.object({ question: z.string(), choice: z.string(), comment: z.string().optional() })).optional(),
+        prDescription: z.string().optional(),
+      })
+      .optional()
+      .describe('Present on guided-task walkthroughs (writing new code step by step).'),
     steps: z.array(StepSchema),
   })
   .describe('A Nautilus interactive code walkthrough.');

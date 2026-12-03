@@ -1,0 +1,213 @@
+/**
+ * Git checkpoints for guided tasks: a snapshot of the working tree at a step
+ * boundary, so each step's change can be diffed on its own and reverted.
+ *
+ * Snapshots never touch the user's index, branch or history:
+ *  - a COPY of the index is used as GIT_INDEX_FILE (so unchanged files keep
+ *    their cached stat info and big repos stay fast), `git add -A` stages the
+ *    working tree into it (untracked files included, .gitignore respected),
+ *  - `git write-tree` + `git commit-tree` make a dangling commit,
+ *  - `refs/nautilus/<task>/<name>` keeps it from being garbage-collected.
+ * Reverting writes files from the snapshot directly to disk (no checkout).
+ *
+ * vscode-free; tested against real temporary repositories.
+ */
+import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+export interface FileChange {
+  /** Path relative to the workspace root. */
+  path: string;
+  status: 'added' | 'modified' | 'deleted';
+  added: number;
+  removed: number;
+  /** 1-based inclusive line ranges added/changed in the new version. */
+  addedRanges: [number, number][];
+}
+
+export interface ChangeSet {
+  files: FileChange[];
+  /** Unified diff (truncated for very large changes). */
+  patch: string;
+}
+
+const MAX_PATCH = 80_000;
+
+export class GitCheckpoints {
+  private top?: string;
+  private gitDir?: string;
+
+  /** `root`: the workspace folder (may be a subdirectory of the repo). */
+  constructor(private readonly root: string) {}
+
+  async isRepo(): Promise<boolean> {
+    try {
+      await this.init();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async init(): Promise<void> {
+    if (this.top) {
+      return;
+    }
+    const [top, gitDir] = (await this.git(['rev-parse', '--show-toplevel', '--absolute-git-dir'])).trim().split('\n');
+    this.top = top;
+    this.gitDir = gitDir;
+  }
+
+  /** Snapshot the working tree; returns the checkpoint commit id. */
+  async snapshot(ref: string): Promise<string> {
+    await this.init();
+    const tmpIndex = path.join(this.gitDir!, `nautilus-index-${randomBytes(4).toString('hex')}`);
+    const realIndex = path.join(this.gitDir!, 'index');
+    try {
+      if (fs.existsSync(realIndex)) {
+        fs.copyFileSync(realIndex, tmpIndex);
+      }
+      const env = { GIT_INDEX_FILE: tmpIndex };
+      await this.git(['add', '-A', '--', '.'], { env, cwd: this.top });
+      const tree = (await this.git(['write-tree'], { env })).trim();
+      const head = await this.git(['rev-parse', '--verify', '-q', 'HEAD']).then((s) => s.trim(), () => '');
+      const commit = (
+        await this.git(['commit-tree', tree, ...(head ? ['-p', head] : []), '-m', `nautilus checkpoint ${ref}`], {
+          env: { GIT_AUTHOR_NAME: 'Nautilus', GIT_AUTHOR_EMAIL: 'nautilus@localhost', GIT_COMMITTER_NAME: 'Nautilus', GIT_COMMITTER_EMAIL: 'nautilus@localhost' },
+        })
+      ).trim();
+      await this.git(['update-ref', `refs/nautilus/${sanitize(ref)}`, commit]);
+      return commit;
+    } finally {
+      fs.rmSync(tmpIndex, { force: true });
+    }
+  }
+
+  /** Changes from checkpoint `from` to checkpoint `to` (default: the working tree now), limited to the workspace folder. */
+  async diff(from: string, to?: string): Promise<ChangeSet> {
+    await this.init();
+    const target = to ?? (await this.snapshot('nautilus-tmp/now'));
+    const scope = ['--', '.']; // relative to cwd = the workspace folder
+    const [nameStatus, numstat, patch] = await Promise.all([
+      this.git(['diff', '--no-renames', '--name-status', from, target, ...scope]),
+      this.git(['diff', '--no-renames', '--numstat', from, target, ...scope]),
+      this.git(['diff', '--no-renames', '--no-color', '-U3', from, target, ...scope]),
+    ]);
+    const counts = new Map<string, [number, number]>();
+    for (const line of numstat.split('\n').filter(Boolean)) {
+      const [a, r, p] = line.split('\t');
+      counts.set(p, [Number(a) || 0, Number(r) || 0]);
+    }
+    const ranges = addedRanges(patch);
+    const files: FileChange[] = nameStatus
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const [st, p] = line.split('\t');
+        const [added, removed] = counts.get(p) ?? [0, 0];
+        return {
+          path: this.toWorkspace(p),
+          status: st.startsWith('A') ? 'added' : st.startsWith('D') ? 'deleted' : 'modified',
+          added,
+          removed,
+          addedRanges: ranges.get(p) ?? [],
+        };
+      });
+    return { files, patch: patch.length > MAX_PATCH ? `${patch.slice(0, MAX_PATCH)}\n… (diff truncated)` : patch };
+  }
+
+  /** Restore the files changed since `from` to their state at `from` (on disk only). */
+  async restore(from: string): Promise<string[]> {
+    await this.init();
+    const now = await this.snapshot('nautilus-tmp/now');
+    const scope = ['--', '.']; // relative to cwd = the workspace folder
+    const changed = (await this.git(['diff', '--no-renames', '--name-status', from, now, ...scope])).split('\n').filter(Boolean);
+    const restored: string[] = [];
+    for (const line of changed) {
+      const [st, p] = line.split('\t');
+      const abs = path.join(this.top!, p);
+      if (st.startsWith('A')) {
+        fs.rmSync(abs, { force: true }); // didn't exist at the checkpoint
+      } else {
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, await this.showBuffer(from, p));
+      }
+      restored.push(this.toWorkspace(p));
+    }
+    return restored;
+  }
+
+  /** Content of a workspace-relative file at a checkpoint ('' if absent). */
+  async show(commit: string, workspacePath: string): Promise<string> {
+    await this.init();
+    const repoPath = path.relative(this.top!, path.join(this.root, workspacePath)).split(path.sep).join('/');
+    return this.showBuffer(commit, repoPath).then((b) => b.toString('utf8'), () => '');
+  }
+
+  /** Drop all refs of a task (the commits are then garbage-collected by git). */
+  async dropRefs(prefix: string): Promise<void> {
+    await this.init();
+    const refs = (await this.git(['for-each-ref', '--format=%(refname)', `refs/nautilus/${sanitize(prefix)}`])).split('\n').filter(Boolean);
+    for (const r of refs) {
+      await this.git(['update-ref', '-d', r]);
+    }
+  }
+
+  private showBuffer(commit: string, repoPath: string): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      execFile('git', ['show', `${commit}:${repoPath}`], { cwd: this.root, encoding: 'buffer', maxBuffer: 50_000_000 }, (err, out) =>
+        err ? reject(err) : resolve(out),
+      );
+    });
+  }
+
+  private toWorkspace(repoPath: string): string {
+    return path.relative(this.root, path.join(this.top!, repoPath)).split(path.sep).join('/');
+  }
+
+  private git(args: string[], opts: { env?: Record<string, string>; cwd?: string } = {}): Promise<string> {
+    return new Promise((resolve, reject) => {
+      execFile(
+        'git',
+        args,
+        { cwd: opts.cwd ?? this.root, env: { ...process.env, ...opts.env }, maxBuffer: 50_000_000 },
+        (err, stdout, stderr) => (err ? reject(new Error(`git ${args[0]}: ${stderr || err.message}`)) : resolve(stdout)),
+      );
+    });
+  }
+}
+
+/** Added/changed line ranges per file (new-file line numbers) from a unified diff. */
+export function addedRanges(patch: string): Map<string, [number, number][]> {
+  const out = new Map<string, [number, number][]>();
+  let file: string | undefined;
+  let line = 0;
+  for (const l of patch.split('\n')) {
+    if (l.startsWith('+++ ')) {
+      file = l === '+++ /dev/null' ? undefined : l.replace(/^\+\+\+ b\//, '');
+      if (file) {
+        out.set(file, []);
+      }
+    } else if (l.startsWith('@@')) {
+      line = Number(/\+(\d+)/.exec(l)?.[1] ?? 0);
+    } else if (file && l.startsWith('+')) {
+      const ranges = out.get(file)!;
+      const last = ranges[ranges.length - 1];
+      if (last && last[1] === line - 1) {
+        last[1] = line;
+      } else {
+        ranges.push([line, line]);
+      }
+      line++;
+    } else if (file && (l.startsWith(' ') || l === '')) {
+      line++;
+    }
+  }
+  return out;
+}
+
+function sanitize(ref: string): string {
+  return ref.replace(/[^A-Za-z0-9/_.-]/g, '-').replace(/\.\.+/g, '.').replace(/^\/+|\/+$/g, '');
+}

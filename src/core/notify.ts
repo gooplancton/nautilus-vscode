@@ -19,7 +19,9 @@ export type NotifyKind =
   | 'user_question'
   | 'step_changed'
   | 'walkthrough_loaded'
-  | 'walkthrough_finished';
+  | 'walkthrough_finished'
+  /** Guided tasks: plan approval, decisions, step reviews, reverts, learner submissions. */
+  | 'task';
 
 export type NotifyPolicy = Record<NotifyKind, NotifyMode>;
 
@@ -31,6 +33,7 @@ export const DEFAULT_POLICY: NotifyPolicy = {
   step_changed: 'off',
   walkthrough_loaded: 'context',
   walkthrough_finished: 'wake',
+  task: 'wake',
 };
 
 export interface AgentMessage {
@@ -47,6 +50,14 @@ export function kindOf(ev: StampedEvent): NotifyKind {
   switch (ev.type) {
     case 'quiz_answered':
       return ev.needsGrading ? 'quiz_free' : 'quiz_choice';
+    case 'plan_approved':
+    case 'plan_changes_requested':
+    case 'decision_made':
+    case 'change_approved':
+    case 'changes_requested':
+    case 'step_reverted':
+    case 'your_change_submitted':
+      return 'task';
     default:
       return ev.type;
   }
@@ -156,8 +167,73 @@ export function formatEvent(
       body = `The learner finished the walkthrough "${ev.title}". Briefly congratulate them in chat, mention any weak spots you noticed, and offer a follow-up (a deeper walkthrough, an exercise, or extending this one with ${tool('upsert_step')}).`;
       description = 'Nautilus: walkthrough finished';
       break;
+
+    // ---------------------------------------------------------- guided tasks
+    case 'plan_approved': {
+      const first = ev.steps[0];
+      body = [
+        'The learner APPROVED the plan.',
+        ev.decisions.length ? `Decisions:\n${ev.decisions.map((d) => `- ${d.id}: ${d.question.replace(/\s+/g, ' ')} → **${d.choice}**${d.comment ? ` (${d.comment})` : ''}`).join('\n')}` : '',
+        `Who writes each step (the learner may have changed this):\n${ev.steps.map((st) => `- ${st.id} "${st.title}": ${authorLabel(st.author)}`).join('\n')}`,
+        ev.comment ? `Learner's note: ${ev.comment}` : '',
+        first ? `Start with ${tool('begin_step')} for "${first.id}". ${STEP_PROTOCOL}` : '',
+        'Follow the nautilus-guided-task skill (Part B). If you cannot edit files (a read-only planning agent), tell the user in one line to switch to the build agent and say "continue the guided task", then stop.',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      description = 'Nautilus: plan approved';
+      break;
+    }
+    case 'plan_changes_requested':
+      body = `The learner wants changes to the plan:\n\n> ${quote(ev.comment)}\n\nRevise it and call ${tool('propose_plan')} again with the full updated plan (steps already started or done are kept). Do not start writing code.`;
+      description = `Nautilus: plan changes: ${truncate(ev.comment, 50)}`;
+      break;
+    case 'decision_made':
+      body = `The learner decided "${ev.question.replace(/\s+/g, ' ')}" (decision ${ev.decisionId} on ${where(ev.stepId)}): **${ev.choice}**${ev.comment ? `\nTheir note: ${ev.comment}` : ''}\n\nContinue accordingly.`;
+      description = `Nautilus: decided ${truncate(ev.choice, 40)}`;
+      break;
+    case 'change_approved':
+      body = ev.next
+        ? `The learner approved step "${ev.title}" (${ev.stepId}). Next is "${ev.next.title}" (${ev.next.id}, ${authorLabel(ev.next.author)}): call ${tool('begin_step')} for it. ${STEP_PROTOCOL}`
+        : `The learner approved step "${ev.title}" (${ev.stepId}). All steps are done: run the relevant tests, then call ${tool('finish_task')} with a short narrated summary and a PR description.`;
+      description = `Nautilus: approved "${truncate(ev.title, 40)}"`;
+      break;
+    case 'changes_requested':
+      body = `The learner requested changes to step "${ev.title}" (${ev.stepId}):\n\n> ${quote(ev.comment)}\n\nFiles in the step: ${ev.files.join(', ') || '(none)'}. Revise the code, then call ${tool('present_change')} for "${ev.stepId}" again, explaining what you changed. Don't touch other steps.`;
+      description = `Nautilus: changes requested: ${truncate(ev.comment, 50)}`;
+      break;
+    case 'step_reverted':
+      body = `The learner REVERTED step "${ev.title}" (${ev.stepId}): its files are back to how they were before the step (${ev.files.join(', ') || 'no files changed'}).${ev.comment ? `\n\nTheir reason:\n> ${quote(ev.comment)}` : ''}\n\nThe step is planned again. Re-think the approach (ask in chat if unclear), then ${tool('begin_step')} for "${ev.stepId}" when ready.`;
+      description = `Nautilus: reverted "${truncate(ev.title, 40)}"`;
+      break;
+    case 'your_change_submitted':
+      body = [
+        `The learner submitted their ${ev.author === 'pair' ? 'part of the paired' : ''} step "${ev.title}" (${ev.stepId}) for your review.`,
+        ev.note ? `Their note: ${ev.note}` : '',
+        `Review it (read the files, run relevant tests if cheap), then call ${tool('review_step')} with stepId "${ev.stepId}", approved, and Markdown feedback. If it needs work, point at the problem and nudge; don't rewrite it for them.`,
+        `Diff (since the step started):\n\`\`\`diff\n${ev.patch}\n\`\`\``,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      description = `Nautilus: review my step "${truncate(ev.title, 40)}"`;
+      break;
   }
   return { text: `${HEADER}\n\n${body}${resume ? `\n\n${FOOTER}` : ''}`, description, resume, kind };
+}
+
+/** How each step is written, as told to the agent. */
+function authorLabel(author: string): string {
+  return author === 'you'
+    ? 'the learner writes it, you review'
+    : author === 'pair'
+      ? 'you write a skeleton with TODOs, the learner completes it, you review'
+      : 'you write it, the learner reviews';
+}
+
+const STEP_PROTOCOL = `One step at a time: ${tool('begin_step')} (optionally with a spotlight on where the code goes and short narration) → write the code (or, for learner-written steps, wait) → ${tool('present_change')} with narration explaining the change → then STOP and wait for the learner's approval message before touching the next step.`;
+
+function quote(s: string): string {
+  return s.trim().replace(/\n/g, '\n> ');
 }
 
 function truncate(s: string, n: number): string {
