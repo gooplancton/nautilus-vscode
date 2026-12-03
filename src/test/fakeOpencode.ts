@@ -167,6 +167,10 @@ export class FakeOpencode {
       req.on('close', () => this.sse.delete(res));
       return;
     }
+    if (req.method === 'GET' && url.pathname === '/api/mcp') {
+      const dir = url.searchParams.get('location[directory]') ?? '/';
+      return json(200, { location: { directory: dir }, data: this.socket ? [{ name: 'nautilus', status: { status: 'connected' } }] : [] });
+    }
     if (req.method === 'GET' && url.pathname === '/api/session/active') {
       return json(200, { data: Object.fromEntries([...this.active].map((id) => [id, { type: 'running' }])) });
     }

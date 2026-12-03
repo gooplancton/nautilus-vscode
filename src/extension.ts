@@ -1080,6 +1080,7 @@ class Controller implements vscode.Disposable, McpHost {
     reg('nautilus.restartMcp', () => this.restartMcp());
     reg('nautilus.showLog', () => this.out.show());
     reg('nautilus.linkSession', () => this.pickSession());
+    reg('nautilus.diagnoseOpencode', () => this.diagnoseOpencode());
     reg('nautilus.setupKokoro', async () => {
       const ok = await runKokoroSetup(this.ctx.globalStorageUri.fsPath, (m) => this.log(m), () => this.out.show(true));
       if (!ok) {
@@ -1251,6 +1252,40 @@ class Controller implements vscode.Disposable, McpHost {
     const stored = file ? this.storedLink(file) : undefined;
     if (stored) {
       void bridge.setLink(stored);
+    }
+  }
+
+  /** "Why don't I see the tools in opencode?" */
+  private async diagnoseOpencode(): Promise<void> {
+    const cfg = vscode.workspace.getConfiguration('nautilus.opencode');
+    if (!cfg.get('enabled', true)) {
+      void vscode.window.showWarningMessage('The opencode integration is disabled (nautilus.opencode.enabled).');
+      return;
+    }
+    if (!this.bridge) {
+      void vscode.window.showWarningMessage('The opencode integration needs a folder open in VS Code.');
+      return;
+    }
+    this.bridge.retry();
+    await new Promise((r) => setTimeout(r, 2500));
+    const d = this.bridge.diagnostics();
+    const lines = Object.entries(d).map(([k, v]) => `  ${k}: ${Array.isArray(v) ? `\n    ${v.join('\n    ')}` : String(v ?? '—')}`);
+    this.log(`opencode diagnostics:\n${lines.join('\n')}`);
+    const hints =
+      d.state === 'connected'
+        ? [
+            `Connected. The tools are offered as nautilus_* to opencode sessions started in ${d.toolsRegisteredFor}; a session in another folder won't see them.`,
+            "opencode's MCP panel may only list servers from its config, so Nautilus may not appear there even when it works. Ask the agent which nautilus tools it has.",
+          ]
+        : [
+            'Not connected. Is opencode v2 running (its shared background service), e.g. with `opencode service status`?',
+            'If opencode runs elsewhere or with --standalone, set "nautilus.opencode.url" (and its password via "Nautilus: Set opencode Server Password").',
+          ];
+    const pick = await vscode.window.showInformationMessage(`Nautilus ↔ opencode: ${d.state}`, { modal: true, detail: `${hints.join('\n\n')}\n\nFull report in "Nautilus: Show Log".` }, 'Show Log', 'Copy Report');
+    if (pick === 'Show Log') {
+      this.out.show();
+    } else if (pick === 'Copy Report') {
+      await vscode.env.clipboard.writeText(lines.join('\n'));
     }
   }
 

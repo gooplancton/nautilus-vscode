@@ -14,7 +14,11 @@
  */
 import { OpenCode } from '@opencode/client';
 import { connectClientMcp, ClientMcpConnection } from '@opencode/client/mcp';
-import { Service } from '@opencode/client/service';
+import { Service, fallback as defaultServiceFile } from '@opencode/client/service';
+import { execFile } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import WebSocket from 'ws';
 import { StampedEvent } from '../core/events';
 import { DEFAULT_POLICY, NotifyPolicy, formatEvent, tool as toolName } from '../core/notify';
@@ -137,21 +141,13 @@ export class OpencodeBridge {
     this._state = 'searching';
     this.changed();
     try {
-      const endpoint = this.opts.url
-        ? {
-            url: this.opts.url,
-            auth: this.opts.password ? { type: 'basic' as const, username: 'opencode', password: this.opts.password } : undefined,
-          }
-        : await Service.discover({ file: this.opts.serviceFile, version: (v) => v.startsWith('2.') });
-      if (!endpoint) {
-        throw new Error('no running opencode v2 service found');
-      }
+      const endpoint = await this.discover();
       const headers = Service.headers(endpoint);
       const client = OpenCode.make({ baseUrl: endpoint.url, headers });
-      const info = await client.server.info();
-      if (!info.version.startsWith('2.')) {
-        throw new Error(`opencode ${info.version} is not v2`);
-      }
+      // /api/info only exists on v2 servers; that's the compatibility check (dev builds have odd version strings).
+      const info = await client.server.info().catch((e) => {
+        throw new Error(`opencode at ${endpoint.url} did not answer the v2 API (/api/info): ${e instanceof Error ? e.message : String(e)}`);
+      });
       if (this.stopped) {
         return;
       }
@@ -176,6 +172,7 @@ export class OpencodeBridge {
       });
       this._state = 'connected';
       this.opts.log(`Connected to opencode ${info.version} at ${endpoint.url}; tools registered as ${toolName('*')} for ${this.opts.directory}`);
+      void this.checkRegistration(client);
       await this.refreshBusy();
       this.changed();
       void this.watchEvents(client);
@@ -183,6 +180,69 @@ export class OpencodeBridge {
       this.fail(err);
     }
   }
+
+  /** Explicit URL, else the shared service (default registration file, then wherever the opencode CLI says its state lives). */
+  private async discover(): Promise<{ url: string; auth?: { type: 'basic'; username: string; password: string } }> {
+    this.tried = [];
+    if (this.opts.url) {
+      this.tried.push(`setting nautilus.opencode.url = ${this.opts.url}`);
+      return {
+        url: this.opts.url,
+        auth: this.opts.password ? { type: 'basic', username: 'opencode', password: this.opts.password } : undefined,
+      };
+    }
+    const files = this.opts.serviceFile ? [this.opts.serviceFile] : [defaultServiceFile()];
+    if (!this.opts.serviceFile) {
+      const state = await opencodeStateDir(this.opts.log);
+      if (state && !files.includes(path.join(state, 'service.json'))) {
+        files.push(path.join(state, 'service.json'));
+      }
+    }
+    for (const file of files) {
+      const found = await Service.discover({ file });
+      this.tried.push(`${file}: ${found ? `found ${found.url}` : fs.existsSync(file) ? 'registered service not responding' : 'missing'}`);
+      if (found) {
+        return found;
+      }
+    }
+    throw new Error(`no running opencode v2 service found (checked ${files.join(', ')})`);
+  }
+
+  /** opencode doesn't document whether client MCP servers show in its MCP list; log what it says. */
+  private async checkRegistration(client: Client): Promise<void> {
+    await new Promise((r) => setTimeout(r, 1500));
+    try {
+      const list = await client.mcp.list({ location: { directory: this.opts.directory } });
+      const me = list.data.find((x) => x.name === CLIENT_MCP_NAME);
+      this.registration = me ? me.status.status : 'not listed';
+      this.opts.log(
+        me
+          ? `opencode lists the nautilus tools for ${list.location.directory}: ${me.status.status}`
+          : `opencode's MCP list for ${list.location.directory} doesn't include nautilus (it may only list configured servers); the tools are still offered to sessions in this folder while connected.`,
+      );
+    } catch (err) {
+      this.registration = `unknown (${err instanceof Error ? err.message : String(err)})`;
+    }
+    this.changed();
+  }
+
+  /** Everything useful for "why don't I see the tools?". */
+  diagnostics(): Record<string, unknown> {
+    return {
+      state: this._state,
+      url: this._url,
+      opencodeVersion: this._version,
+      error: this._error,
+      discovery: this.tried,
+      toolsRegisteredFor: this.opts.directory,
+      toolNames: `${CLIENT_MCP_NAME}_*`,
+      opencodeMcpList: this.registration ?? 'not checked yet',
+      linkedSession: this._link ? `${this._link.title ?? ''} (${this._link.id})${this._link.busy ? ', working' : ''}` : 'none',
+    };
+  }
+
+  private tried: string[] = [];
+  private registration?: string;
 
   private fail(err: unknown): void {
     const msg = err instanceof Error ? err.message : String(err);
@@ -396,4 +456,47 @@ export class OpencodeBridge {
     }
     return this.client;
   }
+}
+
+let stateDirCache: Promise<string | undefined> | undefined;
+
+/**
+ * Where the opencode CLI keeps its state (`opencode debug paths state`).
+ * GUI-launched editors may not share the shell's XDG_* variables, so ask
+ * opencode itself rather than guessing.
+ */
+export function opencodeStateDir(log: (m: string) => void): Promise<string | undefined> {
+  stateDirCache ??= new Promise((resolve) => {
+    const home = os.homedir();
+    const dirs = [
+      ...(process.env.PATH ?? '').split(path.delimiter),
+      path.join(home, '.opencode', 'bin'),
+      path.join(home, '.local', 'bin'),
+      path.join(home, '.bun', 'bin'),
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+    ];
+    const exe = dirs.map((d) => path.join(d, 'opencode')).find((p) => {
+      try {
+        fs.accessSync(p, fs.constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (!exe) {
+      resolve(undefined);
+      return;
+    }
+    execFile(exe, ['debug', 'paths', 'state'], { timeout: 5000 }, (err, stdout) => {
+      const dir = stdout?.trim().split('\n').pop()?.trim();
+      if (err || !dir) {
+        log(`Could not ask opencode for its state directory: ${err?.message ?? 'no output'}`);
+        resolve(undefined);
+      } else {
+        resolve(dir);
+      }
+    });
+  });
+  return stateDirCache;
 }

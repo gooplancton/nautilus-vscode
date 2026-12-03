@@ -89,6 +89,15 @@ test('discovers the service and registers tools over client-MCP with Basic auth'
   assert.ok(load.inputSchema.properties.walkthrough, 'full schema is advertised');
 });
 
+test('diagnostics explain where the tools are and what opencode reports', async () => {
+  await until(() => bridge.diagnostics().opencodeMcpList !== 'not checked yet', 'registration check', 5000);
+  const d = bridge.diagnostics();
+  assert.equal(d.state, 'connected');
+  assert.equal(d.toolsRegisteredFor, '/ws');
+  assert.equal(d.opencodeMcpList, 'connected');
+  assert.ok((d.discovery as string[]).some((x) => x.includes('found')));
+});
+
 test('the calling session becomes the walkthrough owner', async () => {
   const r = await oc.callTool('load_walkthrough', { path: 'walkthroughs/checkout.walkthrough.json' }, 'ses_A');
   assert.ok(!r.isError, r.text);
