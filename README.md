@@ -156,12 +156,25 @@ A clarifying question often deserves more than a sentence. It might need its own
 
 In the file, a detour is just steps with `"detour": { "id", "title", "from" }`, placed after their `from` step. Authors can write them directly for tangents worth offering but not forcing.
 
+## Pinned commits
+
+A walkthrough describes the code at one point in time. Its `commit` (and `branch`) record which, so you know when it may have drifted:
+
+- **Same commit:** nothing is shown.
+- **Different commit, but none of the files the walkthrough uses changed:** a quiet note, e.g. *"Written at 3f9c2a7 (main), 12 commits before def5678 (feature-x). The files it uses haven't changed since."*
+- **Files it uses changed:** a warning naming them ("some highlights may be off") with **Check out 3f9c2a7**. Hover the text to see the full file list.
+- **Commit not in your clone:** **Fetch** runs `git fetch --all`.
+
+**Check out** puts you on a detached HEAD at that commit. If you have uncommitted changes, Nautilus asks first, then stashes them. The panel then shows **↩ Return to feature-x**, which checks your branch out again and pops that stash. The same button appears after you close the walkthrough, and **Nautilus: Return from the Walkthrough's Commit** does it from the palette. Nautilus remembers the way back across reloads, and forgets it if you switch branches yourself. Untracked files are left alone.
+
+Walkthroughs saved without a `commit` are pinned to the current HEAD. An agent that updates a walkthrough to newer code re-pins it with `save_walkthrough` `repin: true`. Guided tasks don't use pins: they have their own baseline checkpoint.
+
 ## MCP tools
 
 | Tool | Purpose |
 |---|---|
 | `get_authoring_guide` | JSON Schema + protocol for agents |
-| `list_walkthroughs`, `load_walkthrough`, `get_walkthrough`, `save_walkthrough` | Files |
+| `list_walkthroughs`, `load_walkthrough`, `get_walkthrough`, `save_walkthrough` | Files (`save_walkthrough` pins the walkthrough to HEAD when it has no `commit`; `repin: true` updates it) |
 | `explore_calls` | Call hierarchy (outgoing/incoming) from the language server, as trace-ready locations |
 | `get_state` | Current step, progress, open questions, and what you have open/selected in the editor |
 | `goto_step` | Navigate (`index`, `id`, `next`/`prev`/`first`/`last`) |
@@ -176,7 +189,7 @@ Over plain MCP the server can't push, so learner actions are queued for `wait_fo
 
 ## Commands & keys
 
-**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Toggle Spotlight** (`Ctrl/Cmd+Alt+L`), **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Show Subtitles**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Diagnose opencode Connection**, **Set opencode Server Password**, **Copy MCP Config**, **Install Agent Skills**, **Restart MCP Server**, **Show Log**.
+**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Toggle Spotlight** (`Ctrl/Cmd+Alt+L`), **Check Out the Walkthrough's Commit** / **Return from the Walkthrough's Commit**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Show Subtitles**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Diagnose opencode Connection**, **Set opencode Server Password**, **Copy MCP Config**, **Install Agent Skills**, **Restart MCP Server**, **Show Log**.
 
 ## Architecture
 

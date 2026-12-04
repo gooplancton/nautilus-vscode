@@ -212,6 +212,84 @@ export class GitCheckpoints {
     return this.showBuffer(commit, repoPath).then((b) => b.toString('utf8'), () => '');
   }
 
+  // ------------------------------------------------ pinned commits
+
+  async gitDirPath(): Promise<string> {
+    await this.init();
+    return this.gitDir!;
+  }
+
+  /** What is checked out: the commit, and the branch unless HEAD is detached. */
+  async head(): Promise<{ sha: string; branch?: string } | undefined> {
+    await this.init();
+    const sha = await this.git(['rev-parse', '--verify', '-q', 'HEAD']).then((s) => s.trim(), () => '');
+    if (!sha) {
+      return undefined;
+    }
+    const branch = await this.git(['symbolic-ref', '-q', '--short', 'HEAD']).then((s) => s.trim() || undefined, () => undefined);
+    return { sha, branch };
+  }
+
+  /** Full hash of a commit, or undefined if it isn't in this clone. */
+  async resolveCommit(rev: string): Promise<string | undefined> {
+    await this.init();
+    return this.git(['rev-parse', '--verify', '-q', `${rev}^{commit}`]).then((s) => s.trim() || undefined, () => undefined);
+  }
+
+  /**
+   * How the working tree relates to `pinned`: commits between them, and which
+   * of `paths` (workspace-relative) differ on disk from the pinned version.
+   */
+  async compareWith(pinned: string, paths: string[]): Promise<{ ahead: number; behind: number; changed: string[] }> {
+    await this.init();
+    const [behind, ahead] = (await this.git(['rev-list', '--left-right', '--count', `${pinned}...HEAD`])).trim().split(/\s+/).map(Number);
+    const changed = paths.length
+      ? (await this.git(['diff', '--name-only', '--no-renames', pinned, '--', ...paths.map((p) => `:(literal)${p}`)]))
+          .split('\n')
+          .filter(Boolean)
+          .map((p) => this.toWorkspace(p))
+      : [];
+    return { ahead, behind, changed };
+  }
+
+  /** Uncommitted changes to tracked files (untracked files survive a checkout untouched). */
+  async isDirty(): Promise<boolean> {
+    await this.init();
+    return (await this.git(['status', '--porcelain', '--untracked-files=no'])).trim() !== '';
+  }
+
+  /** `git checkout --detach <sha>` or `git checkout <branch>`. */
+  async checkout(target: { sha: string } | { branch: string }): Promise<void> {
+    await this.init();
+    await this.git('sha' in target ? ['checkout', '-q', '--detach', target.sha] : ['checkout', '-q', target.branch], { cwd: this.top });
+  }
+
+  /** Stash tracked changes under `message`; false if there was nothing to stash. */
+  async stash(message: string): Promise<boolean> {
+    if (!(await this.isDirty())) {
+      return false;
+    }
+    await this.git(['stash', 'push', '-q', '-m', message], { cwd: this.top });
+    return true;
+  }
+
+  /** Pop the stash saved under `message` (wherever it now is in the list); false if it is gone. */
+  async popStash(message: string): Promise<boolean> {
+    await this.init();
+    const list = (await this.git(['stash', 'list', '--format=%gd%x00%s'])).split('\n').filter(Boolean);
+    const hit = list.map((l) => l.split('\0')).find(([, subject]) => subject === message || subject.endsWith(`: ${message}`));
+    if (!hit) {
+      return false;
+    }
+    await this.git(['stash', 'pop', '-q', hit[0]], { cwd: this.top });
+    return true;
+  }
+
+  async fetch(): Promise<void> {
+    await this.init();
+    await this.git(['fetch', '-q', '--all'], { cwd: this.top });
+  }
+
   /** Drop all refs of a task (the commits are then garbage-collected by git). */
   async dropRefs(prefix: string): Promise<void> {
     await this.init();

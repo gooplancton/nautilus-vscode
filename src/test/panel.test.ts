@@ -99,3 +99,44 @@ test('panel: parts header, banner, pip gaps, outline; hop-aware nav; spotlight t
     await browser.close();
   }
 });
+
+test('panel: pinned-commit banner states', { skip: !chromium && 'Playwright not installed' }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e: Error) => errors.push(String(e)));
+    await page.setContent(html());
+    const show = async (m: unknown) => {
+      await page.evaluate((x: unknown) => window.postMessage({ kind: 'model', model: x }, '*'), m);
+      await page.waitForTimeout(50);
+    };
+    const pin = (state: string, summary: string) => ({ state, summary, short: 'abc1234', commit: 'abc1234'.padEnd(40, '0'), changed: ['src/a.ts'] });
+    const buttons = () => page.locator('.pin button').allTextContents();
+
+    await show(model({ parts: undefined, pin: pin('changed', 'Written at abc1234 (main), 3 commits before def5678 (feat). One file it uses has changed since (src/a.ts), so some highlights may be off.') }));
+    assert.match((await page.textContent('.pin-changed')) ?? '', /One file it uses has changed/);
+    assert.deepEqual(await buttons(), ['Check out abc1234', '✕']);
+    await page.evaluate(() => ((window as any).sent = []));
+    await page.click('.pin button:text-is("Check out abc1234")');
+    await page.click('.pin button:text-is("✕")');
+    assert.deepEqual(await page.evaluate(() => (window as any).sent), [{ kind: 'checkoutPin' }, { kind: 'dismissPin' }]);
+
+    await show(model({ parts: undefined, pin: pin('missing', "Written at abc1234, which isn't in your clone.") }));
+    assert.deepEqual(await buttons(), ['Fetch', '✕']);
+
+    // On the pinned commit after a checkout: only the way back.
+    await show(model({ parts: undefined, pin: pin('match', ''), pinReturn: { to: 'feat', stashed: true } }));
+    assert.equal((await page.textContent('.pin-text'))?.trim(), '📌 On abc1234 (detached HEAD); your changes are stashed.');
+    assert.deepEqual(await buttons(), ['↩ Return to feat']);
+    await show(model({ parts: undefined, pin: pin('match', '') }));
+    assert.equal(await page.locator('.pin').count(), 0);
+
+    // Closed walkthrough, still detached: the welcome screen offers the way back.
+    await show({ loaded: false, files: [], pinReturn: { to: 'feat', stashed: false } });
+    assert.deepEqual(await buttons(), ['↩ Return to feat']);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});

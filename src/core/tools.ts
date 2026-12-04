@@ -30,7 +30,8 @@ export interface McpHost {
   /** Workspace-relative paths of walkthrough files. */
   listWalkthroughs(): Promise<string[]>;
   /** Save the current walkthrough; returns the path written. */
-  save(path?: string): Promise<string>;
+  /** `repin`: record the current HEAD as the walkthrough's commit. */
+  save(path?: string, opts?: { repin?: boolean }): Promise<string>;
   /** What the learner is looking at right now (active file, selection…). */
   editorContext(): unknown;
   /**
@@ -409,11 +410,13 @@ export function defineTools(host: McpHost): ToolDef[] {
     },
     {
       name: 'save_walkthrough',
-      description: 'Write the current walkthrough to disk (ephemeral live steps are dropped).',
+      description:
+        'Write the current walkthrough to disk (ephemeral live steps are dropped). A walkthrough without a `commit` is pinned to the current HEAD on save; pass repin: true after updating an existing walkthrough to newer code.',
       input: {
         path: z.string().optional().describe('Workspace-relative path. Defaults to the file it was loaded from.'),
+        repin: z.boolean().optional().describe("Record the learner's current HEAD as the commit the walkthrough is written against (after you've checked its anchors and narration against the current code)."),
       },
-      run: async ({ path }) => ({ saved: await host.save(path) }),
+      run: async ({ path, repin }) => ({ saved: await host.save(path, { repin }) }),
     },
     {
       name: 'wait_for_event',

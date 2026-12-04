@@ -360,6 +360,12 @@ export const WalkthroughSchema = z
     version: z.literal(1).optional().describe('Schema version (1).'),
     title: z.string(),
     description: z.string().optional().describe('What the learner will understand by the end (Markdown).'),
+    commit: z
+      .string()
+      .regex(/^[0-9a-f]{7,40}$/i, 'a commit hash (7–40 hex characters)')
+      .optional()
+      .describe('Full hash of the commit the walkthrough was written against (`git rev-parse HEAD`). The extension compares it with what the learner has checked out and offers a detached checkout of it when they differ. Stamped automatically on save when missing.'),
+    branch: z.string().optional().describe('Branch the commit was on when written, for display ("written on main").'),
     task: z
       .object({
         brief: z.string().describe('The task, as given (Markdown).'),

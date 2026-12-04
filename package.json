@@ -2,7 +2,7 @@
   "name": "nautilus-walkthroughs",
   "displayName": "Nautilus \u2014 Interactive Code Walkthroughs",
   "description": "Agent-authored, interactive walkthroughs of your codebase: spotlight, narration, quizzes and exercises. Agents can drive and edit them live over MCP.",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "publisher": "nautilus",
   "repository": {
     "type": "git",
@@ -166,6 +166,17 @@
         "title": "Toggle Spotlight (look around)",
         "category": "Nautilus",
         "enablement": "nautilus.active"
+      },
+      {
+        "command": "nautilus.checkoutWalkthroughCommit",
+        "title": "Check Out the Walkthrough's Commit (detached)",
+        "category": "Nautilus",
+        "enablement": "nautilus.active"
+      },
+      {
+        "command": "nautilus.returnFromWalkthroughCommit",
+        "title": "Return from the Walkthrough's Commit",
+        "category": "Nautilus"
       }
     ],
     "menus": {

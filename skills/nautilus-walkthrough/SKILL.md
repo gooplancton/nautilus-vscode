@@ -15,7 +15,7 @@ The learner is a capable engineer who is new to this codebase, which is large an
 2. **Research.** Read the code for real. Find the entry points, follow the main path end to end, note the key types and data shapes, the extension points, the tests, and the non-obvious bits (conventions, gotchas, why it's structured that way). Prefer the path the learner will actually touch.
 3. **Outline.** One idea per step, ordered from the big picture to the details:
    orientation (what and why) → entry point → core path, in the order execution happens → key data structures → edge cases and error handling → how to extend it → wrap-up. Put a quiz after every 2–4 explanatory steps, and at least one exercise near the end.
-4. **Write the JSON** (format below) to `walkthroughs/<kebab-slug>.walkthrough.json`. The extension finds `**/*.walkthrough.json` and validates it against its schema.
+4. **Write the JSON** (format below) to `walkthroughs/<kebab-slug>.walkthrough.json`. The extension finds `**/*.walkthrough.json` and validates it against its schema. Set `commit` to the output of `git rev-parse HEAD` (the code you just read) and `branch` to the current branch. If you researched uncommitted changes, say so to the learner: the pin can't capture them.
 5. **Verify every anchor.** For each location, re-open the file and confirm that the `symbol` exists with exactly that (dotted) name, or that the `match` text appears verbatim. Copy `match` strings from the file; never retype them from memory. A broken anchor makes the spotlight fall back to `lines`, or to the whole file.
 6. **Deliver.** If the `nautilus` MCP tools are available, call `load_walkthrough` with the path. It validates the file and opens it in the learner's VS Code; fix any errors it reports. Then offer to tutor (below). Without MCP, tell the learner to run **Nautilus: Open Walkthrough…**.
 
@@ -25,6 +25,8 @@ The learner is a capable engineer who is new to this codebase, which is large an
 {
   "title": "How checkout works",
   "description": "By the end you'll know how a cart becomes an order and where to add a new payment method.",
+  "commit": "3f9c2a7e5b1d4c8a9e0f6b2d7c1a5e8f4b3d2c1a",
+  "branch": "main",
   "steps": [
     {
       "id": "entry",
@@ -43,6 +45,12 @@ The learner is a capable engineer who is new to this codebase, which is large an
 ```
 
 Each step has a stable kebab-case `id`, a short `title`, an optional `part`, and `blocks`. Steps with a `detour` field (`{ id, title, from }`) are optional side trips that branch off the main-path step `from`. Main-path navigation skips them. You can author them directly for tangents worth offering but not forcing; usually `add_detour` creates them. The blocks of a step run together: the spotlight opens, narration plays, and the quiz shows below it.
+
+### Pinned commit
+
+`commit` (a full hash) and `branch` record the code the walkthrough describes. When the learner's checkout differs, the panel says how (e.g. "12 commits before def5678 (feature-x); 2 files it uses changed since") and offers **Check out** for a detached HEAD at that commit, stashing their uncommitted changes and restoring them when they return. A walkthrough saved without `commit` (`save_walkthrough`, or `load_walkthrough` with `savePath`) is pinned to the current HEAD automatically.
+
+`get_state` reports `pinnedCommit` (`state`: `match`, `unchanged`, `changed` or `missing`, plus `changedFiles`). When it's `changed` and you're tutoring, re-check the anchors in those files before relying on them. When you update a walkthrough to newer code, verify every anchor in it again, then call `save_walkthrough` with `repin: true`.
 
 ### Parts
 

@@ -61,6 +61,7 @@
       { class: 'empty' },
       h('h2', {}, 'Nautilus'),
       h('p', {}, 'Interactive walkthroughs of your codebase.'),
+      pinBanner(m),
       m.files.length
         ? h(
             'div',
@@ -158,7 +159,7 @@
     );
 
     if (!step) {
-      return h('div', {}, header, h('p', { class: 'muted' }, 'This walkthrough has no steps yet.'));
+      return h('div', {}, header, pinBanner(m), h('p', { class: 'muted' }, 'This walkthrough has no steps yet.'));
     }
 
     const blocks = step.blocks.map((b) => blockView(b, step, m));
@@ -206,6 +207,7 @@
       'div',
       {},
       header,
+      pinBanner(m),
       noticesView(m),
       d ? detourBanner(d, backLabel) : null,
       m.parts?.isPartStart ? partBanner(m.parts) : null,
@@ -218,6 +220,54 @@
       m.ttsStatus ? h('div', { class: 'muted small tts-status' }, `🔊 ${m.ttsStatus}`) : null,
       offersView(m),
       questionsView(m),
+    );
+  }
+
+  /** The walkthrough's pinned commit vs what is checked out. */
+  function pinBanner(m) {
+    const p = m.pin;
+    const back = m.pinReturn
+      ? h(
+          'button',
+          {
+            class: 'secondary',
+            title: m.pinReturn.stashed ? 'Your stashed changes are put back too' : '',
+            onclick: () => post({ kind: 'returnFromPin' }),
+          },
+          `↩ Return to ${m.pinReturn.to}`,
+        )
+      : null;
+    const dismiss = h('button', { class: 'icon', title: 'Dismiss', onclick: () => post({ kind: 'dismissPin' }) }, '✕');
+    if (!p || p.state === 'match') {
+      if (!back) return null;
+      return h(
+        'div',
+        { class: 'pin pin-detached' },
+        h('span', { class: 'pin-text' }, `📌 On ${p?.short ?? 'the walkthrough’s commit'} (detached HEAD)${m.pinReturn.stashed ? '; your changes are stashed' : ''}.`),
+        back,
+      );
+    }
+    const checkout = h(
+      'button',
+      { class: p.state === 'changed' ? '' : 'secondary', title: `git checkout --detach ${p.short}`, onclick: () => post({ kind: 'checkoutPin' }) },
+      `Check out ${p.short}`,
+    );
+    if (p.state === 'missing') {
+      return h(
+        'div',
+        { class: 'pin pin-missing' },
+        h('span', { class: 'pin-text' }, `📌 ${p.summary}`),
+        h('button', { class: 'secondary', title: 'git fetch --all', onclick: () => post({ kind: 'fetchPin' }) }, 'Fetch'),
+        dismiss,
+      );
+    }
+    return h(
+      'div',
+      { class: `pin pin-${p.state}` },
+      h('span', { class: 'pin-text', title: p.changed.join('\n') }, `📌 ${p.summary}`),
+      checkout,
+      back,
+      dismiss,
     );
   }
 

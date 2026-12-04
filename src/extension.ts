@@ -22,6 +22,7 @@ import { EngineStatus } from './tts/kokoro';
 import { NarrationPlan, Segment, captionIdentifiers, narrationPlan, traceSegments } from './core/speech';
 import { NarrationFocus, findWords } from './vscode/focus';
 import { partsView } from './core/parts';
+import { PinView, pinView, shortSha, walkthroughPaths } from './core/pin';
 import { ResolvedRange } from './task/checkpoints';
 import { runKokoroSetup } from './vscode/kokoroSetup';
 import { SubtitlesView } from './vscode/subtitles';
@@ -76,6 +77,13 @@ class Controller implements vscode.Disposable, McpHost {
   private lineFocus = new Map<string, ResolvedLocation>();
   private checkpoints?: GitCheckpoints;
   private gitReady = false;
+  /** The loaded walkthrough's pinned commit vs what is checked out. */
+  private pin?: PinView;
+  private pinCheck = 0;
+  /** Pin banners the learner dismissed (by commit), for this window. */
+  private pinDismissed = new Set<string>();
+  /** Set while we have the learner on a walkthrough's commit: where to go back to. */
+  private pinReturn?: PinReturn;
   private lastSavedJson?: string;
   private saveTimer?: ReturnType<typeof setTimeout>;
   /** Step statuses last seen, to notify on transitions. */
@@ -166,10 +174,21 @@ class Controller implements vscode.Disposable, McpHost {
     return this.refreshFiles();
   }
 
-  async save(p?: string): Promise<string> {
+  async save(p?: string, opts: { repin?: boolean } = {}): Promise<string> {
     const wt = this.session.walkthrough;
     if (!wt) {
       throw new WalkthroughValidationError('No walkthrough is loaded.');
+    }
+    // Learning walkthroughs are pinned to the commit they describe (tasks have their own baseline).
+    if (!wt.task && (opts.repin || !wt.commit) && this.gitReady) {
+      const head = await this.checkpoints!.head();
+      if (head) {
+        Object.assign(wt, { commit: head.sha, branch: head.branch });
+        if (!head.branch) {
+          delete wt.branch;
+        }
+        void this.refreshPin();
+      }
     }
     const target = p ?? this.session.filePath;
     if (!target) {
@@ -207,7 +226,24 @@ class Controller implements vscode.Disposable, McpHost {
     this.gitReady = await this.checkpoints.isRepo();
     if (!this.gitReady) {
       this.log('Not a git repository: guided tasks are unavailable (they use git checkpoints for per-step diffs and reverts).');
+      return;
     }
+    this.pinReturn = this.ctx.workspaceState.get<PinReturn>(PIN_RETURN_KEY);
+    // Re-check the pinned commit whenever something (us, a terminal, the Git view) moves HEAD.
+    const gitDir = await this.checkpoints.gitDirPath();
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(gitDir), 'HEAD'));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const later = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void this.refreshPin(), 300);
+    };
+    this.disposables.push(
+      watcher,
+      watcher.onDidChange(later),
+      watcher.onDidCreate(later),
+      vscode.window.onDidChangeWindowState((w) => w.focused && later()),
+    );
+    void this.refreshPin();
   }
 
   private taskRefPrefix(): string {
@@ -315,6 +351,11 @@ class Controller implements vscode.Disposable, McpHost {
   }
 
   extraState(): Record<string, unknown> {
+    const pin = this.pin && { pinnedCommit: { state: this.pin.state, summary: this.pin.summary, changedFiles: this.pin.changed, learnerOnPinnedCommit: this.pin.state === 'match' } };
+    return { ...this.extraStateBase(), ...pin };
+  }
+
+  private extraStateBase(): Record<string, unknown> {
     const b = this.bridge;
     if (!this.gitReady) {
       return { guidedTasks: 'unavailable: the workspace is not a git repository', ...(b ? { opencode: { state: b.state, linkedSession: b.link?.id } } : {}) };
@@ -404,6 +445,8 @@ class Controller implements vscode.Disposable, McpHost {
         this.panel.reveal();
         void this.maybeOfferKokoro();
       }
+      this.pin = undefined;
+      void this.refreshPin();
       // A link belongs to a walkthrough. Agent loads re-link right after (the
       // calling session claims it); learner loads restore the remembered link.
       const stored = wt && this.pendingUserLoad && this.session.filePath ? this.storedLink(this.session.filePath) : undefined;
@@ -807,6 +850,118 @@ class Controller implements vscode.Disposable, McpHost {
   }
 
   /** Spotlight + reading cursor off/on for the current step (to look around the surrounding code). */
+  // ------------------------------------------------------ pinned commit
+
+  /** Compare the walkthrough's commit with HEAD (and forget a stale "return to"). */
+  private async refreshPin(): Promise<void> {
+    const token = ++this.pinCheck;
+    const cp = this.checkpoints;
+    const wt = this.session.walkthrough;
+    let pin: PinView | undefined;
+    if (cp && this.gitReady) {
+      const head = await cp.head().catch(() => undefined);
+      if (this.pinReturn && head?.branch) {
+        // The learner went back to a branch themselves.
+        await this.setPinReturn(undefined);
+      }
+      if (wt?.commit && !wt.task) {
+        const sha = await cp.resolveCommit(wt.commit);
+        const compare = sha && head ? await cp.compareWith(sha, walkthroughPaths(wt)).catch(() => undefined) : undefined;
+        pin = pinView({ commit: sha ?? wt.commit, branch: wt.branch, head, compare });
+      }
+    }
+    if (token !== this.pinCheck) {
+      return;
+    }
+    const before = this.pin && `${this.pin.state}/${this.pin.headShort}/${this.pin.changed.length}`;
+    this.pin = pin;
+    if (pin && before !== `${pin.state}/${pin.headShort}/${pin.changed.length}`) {
+      this.log(`Pinned commit: ${pin.summary}`);
+    }
+    this.render();
+  }
+
+  private async setPinReturn(r: PinReturn | undefined): Promise<void> {
+    this.pinReturn = r;
+    await this.ctx.workspaceState.update(PIN_RETURN_KEY, r);
+  }
+
+  /** Detached checkout of the walkthrough's commit, stashing local changes if needed. */
+  private async checkoutPin(): Promise<void> {
+    const cp = this.checkpoints;
+    const wt = this.session.walkthrough;
+    if (!cp || !this.gitReady || !wt?.commit) {
+      throw new Error('This walkthrough has no commit to check out.');
+    }
+    const sha = await cp.resolveCommit(wt.commit);
+    if (!sha) {
+      throw new Error(`Commit ${shortSha(wt.commit)} isn't in this clone. Fetch it first (git fetch), or ask your agent to re-pin the walkthrough.`);
+    }
+    const head = await cp.head();
+    if (!head) {
+      throw new Error('The repository has no commits.');
+    }
+    if (head.sha === sha) {
+      return;
+    }
+    let stash: string | undefined;
+    if (await cp.isDirty()) {
+      const label = head.branch ?? shortSha(head.sha);
+      const choice = await vscode.window.showWarningMessage(
+        `You have uncommitted changes on ${label}.`,
+        { modal: true, detail: `Nautilus can stash them, check out ${shortSha(sha)}, and put them back when you return to ${label}.` },
+        'Stash and check out',
+      );
+      if (!choice) {
+        return;
+      }
+      stash = `nautilus: before ${shortSha(sha)} (${wt.title})`;
+      await cp.stash(stash);
+    }
+    try {
+      await cp.checkout({ sha });
+    } catch (e) {
+      if (stash) {
+        await cp.popStash(stash).catch(() => undefined);
+      }
+      throw e;
+    }
+    // Keep the original place if we were already on a walkthrough commit.
+    const prev = this.pinReturn;
+    await this.setPinReturn(prev ? { ...prev, stash: prev.stash ?? stash } : { branch: head.branch, sha: head.sha, stash });
+    this.log(`Checked out ${shortSha(sha)} (detached) for "${wt.title}".`);
+    await this.refreshPin();
+    if (this.session.currentStep) {
+      void this.activateStep(); // re-resolve the anchors against this version
+    }
+  }
+
+  /** Back to where the learner was before checkoutPin, restoring stashed changes. */
+  private async returnFromPin(): Promise<void> {
+    const cp = this.checkpoints;
+    const r = this.pinReturn;
+    if (!cp || !r) {
+      return;
+    }
+    await cp.checkout(r.branch ? { branch: r.branch } : { sha: r.sha });
+    await this.setPinReturn(undefined);
+    const back = r.branch ?? shortSha(r.sha);
+    if (r.stash) {
+      try {
+        if (!(await cp.popStash(r.stash))) {
+          void vscode.window.showWarningMessage(`Back on ${back}, but the stash "${r.stash}" is gone; check git stash list.`);
+        }
+      } catch (e) {
+        void vscode.window.showWarningMessage(`Back on ${back}, but restoring your stashed changes failed (they are still in git stash list): ${String(e)}`);
+      }
+    }
+    this.log(`Returned to ${back}.`);
+    await this.refreshPin();
+    if (this.session.currentStep) {
+      void this.activateStep();
+    }
+  }
+
   private toggleSpotlight(): void {
     this.spotlightOff = !this.spotlightOff;
     this.spotlight.setEnabled(!this.spotlightOff);
@@ -883,6 +1038,7 @@ class Controller implements vscode.Disposable, McpHost {
             ? `Voice unavailable: ${this.ttsStatus.message.split('\n')[0]}`
             : undefined,
       files: this.files,
+      pinReturn: this.pinReturn && { to: this.pinReturn.branch ?? shortSha(this.pinReturn.sha), stashed: !!this.pinReturn.stash },
     };
     if (!wt) {
       this.panel.render({ ...base, loaded: false });
@@ -899,6 +1055,7 @@ class Controller implements vscode.Disposable, McpHost {
       file: s.filePath,
       ...this.positionModel(),
       parts: partsModel,
+      pin: this.pin && (this.pin.state === 'match' || !this.pinDismissed.has(this.pin.commit)) ? this.pin : undefined,
       spotlightOff: this.spotlightOff,
       hasSpotlight: !!step?.blocks.some((b) => b.type === 'spotlight' || b.type === 'highlight' || b.type === 'trace'),
       traceNav: (() => {
@@ -1194,6 +1351,25 @@ class Controller implements vscode.Disposable, McpHost {
       case 'close':
         this.tts.stop();
         s.close();
+        if (this.pinReturn) {
+          const back = this.pinReturn.branch ?? shortSha(this.pinReturn.sha);
+          void vscode.window
+            .showInformationMessage(`You're still on the walkthrough's commit (detached HEAD). Return to ${back}?`, `Return to ${back}`)
+            .then((c) => c && this.returnFromPin().catch((e) => this.showError(e)));
+        }
+        return;
+      case 'checkoutPin':
+        return this.checkoutPin();
+      case 'returnFromPin':
+        return this.returnFromPin();
+      case 'fetchPin':
+        await this.checkpoints?.fetch();
+        return this.refreshPin();
+      case 'dismissPin':
+        if (this.pin) {
+          this.pinDismissed.add(this.pin.commit);
+        }
+        this.render();
         return;
       case 'reveal': {
         const loc = this.locs.get(m.block)?.[m.target]?.resolved;
@@ -1450,6 +1626,14 @@ class Controller implements vscode.Disposable, McpHost {
     reg('nautilus.close', () => this.onPanelMessage({ kind: 'close' }));
     reg('nautilus.replayNarration', () => this.speak());
     reg('nautilus.toggleSpotlight', () => this.session.walkthrough && this.toggleSpotlight());
+    reg('nautilus.checkoutWalkthroughCommit', () => this.checkoutPin());
+    reg('nautilus.returnFromWalkthroughCommit', async () => {
+      if (!this.pinReturn) {
+        void vscode.window.showInformationMessage("Nautilus didn't check out a walkthrough commit, so there's nothing to return from.");
+        return;
+      }
+      await this.returnFromPin();
+    });
     reg('nautilus.stopNarration', () => this.stopSpeaking());
     reg('nautilus.askAboutSelection', async () => {
       const e = vscode.window.activeTextEditor;
@@ -1850,6 +2034,16 @@ function previewLines(patch: string | undefined, max = 80): { t: string; text: s
     out.push({ t: '@', text: `… ${body.length - max} more lines (open the diff)` });
   }
   return out;
+}
+
+const PIN_RETURN_KEY = 'nautilus.pinReturn';
+
+/** Where the learner was before Nautilus checked out a walkthrough's commit. */
+interface PinReturn {
+  branch?: string;
+  sha: string;
+  /** Message of the stash holding their uncommitted changes. */
+  stash?: string;
 }
 
 function slugify(title: string): string {

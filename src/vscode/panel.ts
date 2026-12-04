@@ -40,6 +40,10 @@ export type PanelMessage =
   | { kind: 'playTrace'; block: number }
   | { kind: 'diagramNode'; block: number; node: string }
   | { kind: 'openRangeDiff'; block: number; path: string }
+  | { kind: 'checkoutPin' }
+  | { kind: 'returnFromPin' }
+  | { kind: 'fetchPin' }
+  | { kind: 'dismissPin' }
   | { kind: 'close' };
 
 export class WalkthroughPanel implements vscode.WebviewViewProvider {

@@ -17,6 +17,15 @@
       "description": "What the learner will understand by the end (Markdown).",
       "type": "string"
     },
+    "commit": {
+      "description": "Full hash of the commit the walkthrough was written against (`git rev-parse HEAD`). The extension compares it with what the learner has checked out and offers a detached checkout of it when they differ. Stamped automatically on save when missing.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,40}$"
+    },
+    "branch": {
+      "description": "Branch the commit was on when written, for display (\"written on main\").",
+      "type": "string"
+    },
     "task": {
       "description": "Present on guided-task walkthroughs (writing new code step by step).",
       "type": "object",
