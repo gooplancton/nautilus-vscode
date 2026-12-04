@@ -15,7 +15,13 @@ interface FileDecorations {
  * and coming back keeps the spotlight.
  */
 export class Spotlight implements vscode.Disposable {
-  private focusType: vscode.TextEditorDecorationType;
+  /** Tinted background on the focus (no bar: a whole-line border is drawn over the text, and the gutter bar looked poor). */
+  private readonly focusType = vscode.window.createTextEditorDecorationType({
+    isWholeLine: true,
+    backgroundColor: new vscode.ThemeColor('editor.rangeHighlightBackground'),
+    overviewRulerColor: new vscode.ThemeColor('focusBorder'),
+    overviewRulerLane: vscode.OverviewRulerLane.Full,
+  });
   private readonly noteType = vscode.window.createTextEditorDecorationType({});
   /** One dim type per opacity value (opacity is fixed at type creation). */
   private readonly dimTypes = new Map<number, vscode.TextEditorDecorationType>();
@@ -38,16 +44,9 @@ export class Spotlight implements vscode.Disposable {
   }
   private readonly subs: vscode.Disposable[] = [];
 
-  constructor(private readonly media: vscode.Uri) {
-    this.focusType = createFocusType(media);
+  constructor() {
     this.subs.push(
       vscode.window.onDidChangeVisibleTextEditors(() => this.applyAll()),
-      // The gutter bar's colour is baked into its image: redo it for the new theme.
-      vscode.window.onDidChangeActiveColorTheme(() => {
-        this.focusType.dispose();
-        this.focusType = createFocusType(this.media);
-        this.applyAll();
-      }),
     );
   }
 
@@ -191,20 +190,3 @@ function round(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-/**
- * The focus decoration: a tinted background, and a bar in the gutter. Not a
- * left border: VS Code draws a whole-line border inside the text area, over the
- * first characters of lines that start in column 0.
- */
-function createFocusType(media: vscode.Uri): vscode.TextEditorDecorationType {
-  const kind = vscode.window.activeColorTheme.kind;
-  const light = kind === vscode.ColorThemeKind.Light || kind === vscode.ColorThemeKind.HighContrastLight;
-  return vscode.window.createTextEditorDecorationType({
-    isWholeLine: true,
-    backgroundColor: new vscode.ThemeColor('editor.rangeHighlightBackground'),
-    gutterIconPath: vscode.Uri.joinPath(media, light ? 'focus-bar-light.svg' : 'focus-bar-dark.svg'),
-    gutterIconSize: 'cover',
-    overviewRulerColor: new vscode.ThemeColor('focusBorder'),
-    overviewRulerLane: vscode.OverviewRulerLane.Full,
-  });
-}

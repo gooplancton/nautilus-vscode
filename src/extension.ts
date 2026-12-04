@@ -47,7 +47,7 @@ class Controller implements vscode.Disposable, McpHost {
   readonly session = new Session();
   private readonly out = vscode.window.createOutputChannel('Nautilus');
   private readonly md = new MarkdownIt({ html: false, linkify: true, breaks: false });
-  private readonly spotlight: Spotlight;
+  private readonly spotlight = new Spotlight();
   private readonly exercises = new ExerciseTracker();
   private readonly panel: WalkthroughPanel;
   private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
@@ -96,7 +96,6 @@ class Controller implements vscode.Disposable, McpHost {
   private pendingUserLoad = false;
 
   constructor(private readonly ctx: vscode.ExtensionContext) {
-    this.spotlight = new Spotlight(vscode.Uri.joinPath(ctx.extensionUri, 'media'));
     this.tts = createTts(readTtsConfig(), this.ttsEnv());
     this.panel = new WalkthroughPanel(ctx.extensionUri, (m) => void this.onPanelMessage(m).catch((e) => this.showError(e)));
     this.disposables.push(
