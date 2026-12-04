@@ -47,6 +47,10 @@ export interface ResolvedRange {
 
 const MAX_PATCH = 80_000;
 
+const WALKTHROUGH_PATTERN = '*.walkthrough.json';
+/** Walkthrough files (a guided task's own progress file among them) are never part of a step's change. */
+const NOT_WALKTHROUGHS = `:(exclude,glob)**/${WALKTHROUGH_PATTERN}`;
+
 export class GitCheckpoints {
   private top?: string;
   private gitDir?: string;
@@ -101,7 +105,7 @@ export class GitCheckpoints {
   async diff(from: string, to?: string, paths?: string[]): Promise<ChangeSet> {
     await this.init();
     const target = to ?? (await this.snapshot('nautilus-tmp/now'));
-    const scope = ['--', ...(paths?.length ? paths : ['.'])]; // relative to cwd = the workspace folder
+    const scope = ['--', ...(paths?.length ? paths : ['.']), NOT_WALKTHROUGHS]; // relative to cwd = the workspace folder
     const [nameStatus, numstat, patch] = await Promise.all([
       this.git(['diff', '--no-renames', '--name-status', from, target, ...scope]),
       this.git(['diff', '--no-renames', '--numstat', from, target, ...scope]),
@@ -188,7 +192,7 @@ export class GitCheckpoints {
   async restore(from: string): Promise<string[]> {
     await this.init();
     const now = await this.snapshot('nautilus-tmp/now');
-    const scope = ['--', '.']; // relative to cwd = the workspace folder
+    const scope = ['--', '.', NOT_WALKTHROUGHS]; // relative to cwd = the workspace folder
     const changed = (await this.git(['diff', '--no-renames', '--name-status', from, now, ...scope])).split('\n').filter(Boolean);
     const restored: string[] = [];
     for (const line of changed) {
@@ -213,6 +217,26 @@ export class GitCheckpoints {
   }
 
   // ------------------------------------------------ pinned commits
+
+  /**
+   * Keep walkthrough files out of commits: list them in the repository's local
+   * exclude file (.git/info/exclude, never committed itself). Returns true if
+   * it added the pattern. Files git already tracks are unaffected.
+   */
+  async excludeWalkthroughs(): Promise<boolean> {
+    await this.init();
+    const probe = 'nautilus-probe.walkthrough.json';
+    const ignored = await this.git(['check-ignore', '-q', '--no-index', probe], { cwd: this.top }).then(() => true, () => false);
+    if (ignored) {
+      return false;
+    }
+    const common = path.resolve(this.top!, (await this.git(['rev-parse', '--git-common-dir'], { cwd: this.top })).trim());
+    const file = path.join(common, 'info', 'exclude');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    fs.appendFileSync(file, `${before && !before.endsWith('\n') ? '\n' : ''}# Nautilus walkthroughs are personal study material, not part of the code\n${WALKTHROUGH_PATTERN}\n`);
+    return true;
+  }
 
   async gitDirPath(): Promise<string> {
     await this.init();

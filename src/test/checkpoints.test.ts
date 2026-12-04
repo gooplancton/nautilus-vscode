@@ -138,3 +138,23 @@ test('diff block ranges: commit, root commit, A..B, PR-style A...B, worktree, fi
   await assert.rejects(cp.resolveRange('--output=/tmp/x'), /Invalid git ref/);
   await assert.rejects(cp.resolveRange('nope-branch'), /Unknown git ref/);
 });
+
+test('walkthrough files stay out of step diffs and reverts, and get excluded from commits', async () => {
+  const dir = repo();
+  const cp = new GitCheckpoints(dir);
+  fs.mkdirSync(path.join(dir, 'walkthroughs', 'tasks'), { recursive: true });
+  const wt = path.join(dir, 'walkthroughs', 'tasks', 't.walkthrough.json');
+  fs.writeFileSync(wt, '{"v":1}');
+  const start = await cp.snapshot('t/step-1');
+  fs.writeFileSync(wt, '{"v":2}'); // progress autosaved during the step
+  fs.writeFileSync(path.join(dir, 'a.ts'), 'changed\n');
+  assert.deepEqual((await cp.diff(start)).files.map((f) => f.path), ['a.ts']);
+  assert.deepEqual(await cp.restore(start), ['a.ts']);
+  assert.equal(fs.readFileSync(wt, 'utf8'), '{"v":2}');
+
+  assert.match(git(dir, 'status', '--porcelain'), /walkthroughs\//);
+  assert.equal(await cp.excludeWalkthroughs(), true);
+  assert.equal(await cp.excludeWalkthroughs(), false); // idempotent
+  assert.doesNotMatch(git(dir, 'status', '--porcelain', '--untracked-files=all'), /walkthrough/);
+  assert.match(fs.readFileSync(path.join(dir, '.git', 'info', 'exclude'), 'utf8'), /^\*\.walkthrough\.json$/m);
+});

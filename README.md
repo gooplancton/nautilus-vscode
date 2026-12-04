@@ -167,6 +167,8 @@ A walkthrough describes the code at one point in time. Its `commit` (and `branch
 
 **Check out** puts you on a detached HEAD at that commit. If you have uncommitted changes, Nautilus asks first, then stashes them. The panel then shows **↩ Return to feature-x**, which checks your branch out again and pops that stash. The same button appears after you close the walkthrough, and **Nautilus: Return from the Walkthrough's Commit** does it from the palette. Nautilus remembers the way back across reloads, and forgets it if you switch branches yourself. Untracked files are left alone.
 
+Walkthroughs themselves are never committed: they're study material, not code. When Nautilus loads or saves one in a git repository, it adds `*.walkthrough.json` to `.git/info/exclude`, the clone's local ignore list, which is never committed itself. That keeps them out of `git status` and out of `git add -A`. Untracked, a walkthrough also stays put when you check out its commit, so saving one there (say, after keeping a detour) doesn't get in the way of returning. Guided tasks keep their progress file out of every step's diff and revert as well.
+
 Walkthroughs saved without a `commit` are pinned to the current HEAD. An agent that updates a walkthrough to newer code re-pins it with `save_walkthrough` `repin: true`. Guided tasks don't use pins: they have their own baseline checkpoint.
 
 ## MCP tools

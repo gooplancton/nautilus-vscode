@@ -164,6 +164,7 @@ class Controller implements vscode.Disposable, McpHost {
       throw new WalkthroughValidationError(`${p} is not valid JSON: ${(e as Error).message}`);
     }
     const wt = parseWalkthrough(json);
+    void this.excludeWalkthroughs();
     this.exercises.reset();
     this.pendingUserLoad = origin === 'user';
     this.session.load(wt, { filePath: toRelative(uri), origin });
@@ -195,12 +196,27 @@ class Controller implements vscode.Disposable, McpHost {
       throw new WalkthroughValidationError('This walkthrough has no file yet; pass a path such as "walkthroughs/intro.walkthrough.json".');
     }
     const uri = toUri(target);
+    await this.excludeWalkthroughs();
     await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(uri, '..'));
     const json = JSON.stringify(serializeWalkthrough(wt), null, 2) + '\n';
     await vscode.workspace.fs.writeFile(uri, Buffer.from(json, 'utf8'));
     this.session.filePath = toRelative(uri);
     void this.refreshFiles();
     return this.session.filePath;
+  }
+
+  /** Walkthroughs are never committed: make sure git ignores them in this clone. */
+  private async excludeWalkthroughs(): Promise<void> {
+    if (!this.gitReady) {
+      return;
+    }
+    try {
+      if (await this.checkpoints!.excludeWalkthroughs()) {
+        this.log('Added *.walkthrough.json to .git/info/exclude (local to this clone) so walkthroughs are never committed.');
+      }
+    } catch (e) {
+      this.log(`Could not update .git/info/exclude: ${String(e)}`);
+    }
   }
 
   /** Guided tasks need git (per-step checkpoints); undefined otherwise. */

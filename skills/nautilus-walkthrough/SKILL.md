@@ -15,8 +15,9 @@ The learner is a capable engineer who is new to this codebase, which is large an
 2. **Research.** Read the code for real. Find the entry points, follow the main path end to end, note the key types and data shapes, the extension points, the tests, and the non-obvious bits (conventions, gotchas, why it's structured that way). Prefer the path the learner will actually touch.
 3. **Outline.** One idea per step, ordered from the big picture to the details:
    orientation (what and why) → entry point → core path, in the order execution happens → key data structures → edge cases and error handling → how to extend it → wrap-up. Put a quiz after every 2–4 explanatory steps, and at least one exercise near the end.
-4. **Write the JSON** (format below) to `walkthroughs/<kebab-slug>.walkthrough.json`. The extension finds `**/*.walkthrough.json` and validates it against its schema. Set `commit` to the output of `git rev-parse HEAD` (the code you just read) and `branch` to the current branch. If you researched uncommitted changes, say so to the learner: the pin can't capture them.
-5. **Verify every anchor.** For each location, re-open the file and confirm that the `symbol` exists with exactly that (dotted) name, or that the `match` text appears verbatim. Copy `match` strings from the file; never retype them from memory. A broken anchor makes the spotlight fall back to `lines`, or to the whole file.
+   Group the steps into 2–4 named parts. Set the optional `part` field (a short string such as `Decoding`) on every main-path step of the walkthrough, with at least two steps per part; consecutive steps with the same value form one part. Also state the parts in the spoken roadmap and at each part transition (see "Signposting"). Write down, for each step after the first, how it connects to the one before it: **continues** (same concept, new angle or new place), **new topic** (a different module or concept), or **zoom** (in or out). A step you cannot connect in one sentence is in the wrong place: reorder it, or add a short bridging step. Each step's opening narration (see "Signposting") comes from this connection.
+4. **Write the JSON** (format below) to `walkthroughs/<kebab-slug>.walkthrough.json`. The extension finds `**/*.walkthrough.json` and validates it against its schema. Set `commit` to the output of `git rev-parse HEAD` (the code you just read) and `branch` to the current branch (see "Pinned commit"). **Never `git add` or commit a walkthrough**: they are the learner's study material, not part of the codebase.
+5. **Verify every anchor and every transition.** Read the first narrate line of each step after the first: it must bridge from the previous step. Then, for each location, re-open the file and confirm that the `symbol` exists with exactly that (dotted) name, or that the `match` text appears verbatim. Copy `match` strings from the file; never retype them from memory. A broken anchor makes the spotlight fall back to `lines`, or to the whole file.
 6. **Deliver.** If the `nautilus` MCP tools are available, call `load_walkthrough` with the path. It validates the file and opens it in the learner's VS Code; fix any errors it reports. Then offer to tutor (below). Without MCP, tell the learner to run **Nautilus: Open Walkthrough…**.
 
 ## Format
@@ -44,17 +45,15 @@ The learner is a capable engineer who is new to this codebase, which is large an
 }
 ```
 
-Each step has a stable kebab-case `id`, a short `title`, an optional `part`, and `blocks`. Steps with a `detour` field (`{ id, title, from }`) are optional side trips that branch off the main-path step `from`. Main-path navigation skips them. You can author them directly for tangents worth offering but not forcing; usually `add_detour` creates them. The blocks of a step run together: the spotlight opens, narration plays, and the quiz shows below it.
+Each step has a stable kebab-case `id`, a short `title`, `blocks`, and optionally a `part`: the name of the part (section) it belongs to, shown by the panel. Consecutive main-path steps with the same `part` form one part. An extension version that predates `part` ignores it, so the spoken signposting must work without it. Steps with a `detour` field (`{ id, title, from }`) are optional side trips that branch off the main-path step `from`. Main-path navigation skips them. You can author them directly for tangents worth offering but not forcing; usually `add_detour` creates them. The blocks of a step run together: the spotlight opens, narration plays, and the quiz shows below it.
 
 ### Pinned commit
 
-`commit` (a full hash) and `branch` record the code the walkthrough describes. When the learner's checkout differs, the panel says how (e.g. "12 commits before def5678 (feature-x); 2 files it uses changed since") and offers **Check out** for a detached HEAD at that commit, stashing their uncommitted changes and restoring them when they return. A walkthrough saved without `commit` (`save_walkthrough`, or `load_walkthrough` with `savePath`) is pinned to the current HEAD automatically.
+`commit` (a full hash) and `branch` record which version of the code the walkthrough describes. Anchors and narration are only guaranteed against that commit. When the learner's checkout differs, the panel says how ("12 commits before def5678 (feature-x); 2 files it uses changed since") and offers **Check out**: a detached HEAD at that commit, with their uncommitted changes stashed and restored when they return. A walkthrough saved without `commit` is pinned to the current HEAD automatically. If you researched uncommitted changes, tell the learner: a pin can't capture them.
 
-`get_state` reports `pinnedCommit` (`state`: `match`, `unchanged`, `changed` or `missing`, plus `changedFiles`). When it's `changed` and you're tutoring, re-check the anchors in those files before relying on them. When you update a walkthrough to newer code, verify every anchor in it again, then call `save_walkthrough` with `repin: true`.
+Walkthroughs are never committed. The extension lists `*.walkthrough.json` in `.git/info/exclude` (local to the clone) so they don't show up in `git status`. A walkthrough survives checkouts because git doesn't track it.
 
-### Parts
-
-Group the walkthrough into **parts** (chapters) by setting `part` on **every main-path step**: `"part": "Book building"`. A part is a run of consecutive steps with the same value; there are no ids and no separate list. Give each part at least two steps, and order parts the way understanding builds up (e.g. *Orientation* → *The request path* → *Persistence* → *Hands-on*). Detour steps don't need `part`: they belong to the part of the step they branch from. The panel shows "Part 2 of 4 · Book building", a banner on each part's first step, and an outline of all parts. For a short walkthrough (fewer than ~8 steps), skip parts. Older versions of the extension ignore `part`, and spoken bridges between parts ("Now that we know how books are built, let's see how they ship") still help either way.
+`get_state` reports `pinnedCommit` (`state`: `match`, `unchanged`, `changed` or `missing`, plus `changedFiles`). When it's `changed` and you're tutoring, re-check the anchors in those files before you rely on them. When you update a walkthrough to newer code, verify every anchor and narration line against the new code again, then call `save_walkthrough` with `repin: true`.
 
 ### Locations
 
@@ -91,7 +90,7 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
     { "say": "The order service owns the checkout logic.", "show": "`OrderService` owns the checkout logic.", "nodes": ["svc"] }
   ] }
   ```
-- **Use a `trace` to follow one request or call path** across files ("what happens when someone clicks Pay"). Don't guess the chain: call **`explore_calls`** on the entry point (`direction: "outgoing"`), pick the path that matters (3–7 hops), and give each hop a `say` (spoken while it's spotlighted) and optionally a `show`. A step with a trace usually needs no separate narrate block.
+- **Use a `trace` to follow one request or call path** across files ("what happens when someone clicks Pay"). Don't guess the chain: call **`explore_calls`** on the entry point (`direction: "outgoing"`), pick the path that matters (3–7 hops), and give each hop a `say` (spoken while it's spotlighted) and optionally a `show`. A step with a trace usually needs no separate narrate block. The learner clicks from hop to hop, so each hop's narration is heard on its own: open every hop after the first with a short link from the previous one ("From there, the call goes into the retry helper, in `retry.ts`"), and name the file whenever the hop moves to a new one.
 - **Use a `diff` to walk through a change**: a teammate's PR (`"main...their-branch"`, with the branch checked out or fetched), a commit, or uncommitted work. Split big changes over several steps with `files` (e.g. the model first, then the API, then the tests), each with narration on *why*.
 
 ### Writing good content
@@ -101,6 +100,27 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
 - **Quizzes test understanding**, not trivia: "where would you add…", "what happens if…", "why does X go through Y". Give plausible distractors, and give every option an `explain` that teaches something.
 - **Exercises are small and real.** Have the learner change behaviour in a way that confirms their mental model: add a field end to end, add a validation, write a test for an edge case. List the `files` they'll edit, so the diff is scoped to them. Give 2–3 progressive `hints` (direction → location → near-solution). Include a `rubric` (hidden criteria for your review) and a `solution`. Suggest that they work on a scratch branch.
 - Use `highlight` to show breadth ("these 4 handlers all follow the same pattern") and `spotlight` to show depth.
+
+### Signposting (never jump without warning)
+
+The learner cannot see your outline. When the spotlight moves to another file or concept with no warning, they are lost. So **the first narrate block of every step opens with a bridge**, one or two short sentences, before any detail about the code. Pick the case from your outline:
+
+- **Continues** (same concept): recall what was just covered, say how this step extends it, then say where to look.
+  "We just saw how the decoder reads a message header. Now let's see how that header decides which handler runs. Look at the highlighted match in `dispatch`."
+- **New topic**: announce the move, say where the code lives, and give a map of it before zooming in.
+  "Let's move on to book building. It lives in the `book` module, and most of the work happens in `apply.rs`, with `side.rs` holding the price levels. We'll start with the entry point."
+- **Zoom in**: name the detail and the parent it belongs to. "Let's zoom into one piece of that: how a single price level is updated."
+- **Zoom out or return**: say you are leaving the detail and what it fed into. "That's the last detail of the decoder. Stepping back, here is how it plugs into the rest."
+
+Also:
+- **Say when the file changes**: "we're leaving `decode.rs` and moving to `book.rs`", so the editor jumping is expected. Name the file at the first mention of a spotlight in a new file.
+- **Say what they are looking at before why it matters**: "This is the `Handler` trait" first, then the explanation.
+- **Open with a roadmap, close with a recap**: the first step lists the parts in one or two sentences ("three parts: decoding, book building, publishing"). Each part opens by saying which part it is and closes by saying what it covered and what comes next ("That covers decoding. Next, what happens to the decoded events.").
+- **Quiz and exercise steps** open by saying what they check ("Quick check on the last two steps") and name the step they test.
+- **Detours** open by saying it is a side trip and what it answers, and end by saying where the main path resumes.
+- **Point at lines, don't recite numbers**: give the line an `at` and say "the highlighted lines". Say a line number only when it comes from an anchor you just verified, and only once or twice in a step, because lines drift.
+- Keep bridges short. They orient; the teaching comes after. A bridge that repeats the previous step's content is a recap, not a bridge: cut it to a clause.
+- Back-references only to steps on the main path, never to a detour the learner may have skipped.
 
 ### Writing narration (voice + subtitles)
 
@@ -157,4 +177,4 @@ How to respond:
   - `get_state` shows what they have open or selected.
 - `walkthrough_finished`: congratulate briefly, name any weak spots you saw, and offer a follow-up.
 - Your feedback belongs in the tools, because it shows up in the learner's VS Code panel next to the code. Keep chat replies to a line.
-- Improve as you go. If the learner struggles with a step, `upsert_step` a clearer version (the same `id` replaces it, and they see a notice) or insert a bridging step. If a detour you made is generally useful, `manage_detour` with `keep` turns it into a permanent optional side trip. Then `save_walkthrough`, so the file gets better for the next person.
+- Improve as you go. If the learner struggles with a step, `upsert_step` a clearer version (the same `id` replaces it, and they see a notice) or insert a bridging step. If a detour you made is generally useful, `manage_detour` with `keep` turns it into a permanent optional side trip. Then `save_walkthrough`, so the file gets better for the next person. Saving writes the file; it never commits it.
