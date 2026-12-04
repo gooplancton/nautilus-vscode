@@ -69,7 +69,7 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
 | type | fields | use |
 |---|---|---|
 | `spotlight` | `at` (location or array), `note?`, `dim?` (0.05–1, default 0.3) | Opens the file and dims everything except the focus. The main way to show code. |
-| `highlight` | `targets: [{at, note?}]`, `reveal?` | Marks several places at once (call sites, the files of a layer) without dimming. Each gets a clickable chip. |
+| `highlight` | `targets: [{at, note?}]`, `reveal?`, `dim?` | Marks several places at once (call sites, the files of a layer). Each gets a clickable chip. No dimming unless you set `dim` (e.g. 0.3). |
 | `narrate` | `lines: [{ say, show?, paragraph? }]` (or simple `text`) | Read aloud with synchronized subtitles. The main explanation channel; see "Writing narration" below. |
 | `markdown` | `text` | Shown, not spoken: tables, lists, snippets, links. Links like `[router](src/router.ts#L10-L20)` open the code. |
 | `quiz` | `question`, `kind` (`single`/`multiple`/`free`), `options[{text, correct?, explain?}]`, `answer?` | Single/multiple choice is graded instantly. `free` text is graded by you over MCP against `answer`. |

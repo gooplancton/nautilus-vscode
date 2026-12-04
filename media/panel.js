@@ -44,13 +44,32 @@
     lastModel = m;
     const stepKey = m.loaded ? `${m.title}#${m.step?.id}` : '';
     const scroll = window.scrollY;
-    app.replaceChildren(m.loaded ? walkthroughView(m) : emptyView(m));
+    app.replaceChildren(m.elsewhere ? elsewhereView() : m.loaded ? walkthroughView(m) : emptyView(m));
     if (stepKey !== lastStepKey) {
       window.scrollTo(0, 0);
       lastStepKey = stepKey;
     } else {
       window.scrollTo(0, scroll);
     }
+  }
+
+  const host = document.body.dataset.host || 'sidebar';
+
+  /** Side bar placeholder while the player is in an editor tab. */
+  function elsewhereView() {
+    return h(
+      'div',
+      { class: 'empty' },
+      h('p', { class: 'muted' }, 'The walkthrough player is open in the editor area.'),
+      h('button', { class: 'secondary', onclick: () => post({ kind: 'openInSidebar' }) }, 'Move it back here'),
+    );
+  }
+
+  /** In an editor tab: the way back to the side bar. */
+  function dockButton() {
+    return host === 'editor'
+      ? h('button', { class: 'icon', title: 'Move the player back to the side bar', onclick: () => post({ kind: 'openInSidebar' }) }, '⇤')
+      : null;
   }
 
   // ------------------------------------------------------------------ empty
@@ -131,6 +150,7 @@
         'div',
         { class: 'row' },
         h('span', { class: 'wt-title', title: m.file ?? '' }, m.task ? h('span', { class: 'task-tag' }, 'Task') : null, m.title),
+        dockButton(),
         h('button', { class: 'icon', title: 'Close walkthrough', onclick: () => post({ kind: 'close' }) }, '✕'),
       ),
       h(
@@ -217,6 +237,7 @@
       step.task ? taskView(step, m) : null,
       d && !d.kept && d.position === d.count ? keepView(d) : null,
       nav,
+      h('div', { class: 'caption-line', hidden: true }),
       m.ttsStatus ? h('div', { class: 'muted small tts-status' }, `🔊 ${m.ttsStatus}`) : null,
       offersView(m),
       questionsView(m),
@@ -960,12 +981,20 @@
   let caption = null;
   function applyCaption() {
     for (const el of document.querySelectorAll('.seg.speaking')) el.classList.remove('speaking');
+    const idle = document.querySelector('.caption-line');
+    if (idle && !caption) idle.hidden = true;
     focusNodes(caption?.nodes);
     if (!caption) return;
     const el = document.querySelector(`.seg[data-block="${caption.block}"][data-seg="${caption.seg}"]`);
     if (el) {
       el.classList.add('speaking');
       el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    // Narration not displayed sentence by sentence (lists, code): show the sentence under the step.
+    const line = document.querySelector('.caption-line');
+    if (line) {
+      line.hidden = !!el || !caption.html;
+      line.innerHTML = el ? '' : caption.html || '';
     }
   }
 

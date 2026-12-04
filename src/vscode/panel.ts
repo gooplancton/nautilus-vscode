@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { setPlayerColumn } from './columns';
 
 /** Messages from the webview. */
 export type PanelMessage =
@@ -44,11 +45,21 @@ export type PanelMessage =
   | { kind: 'returnFromPin' }
   | { kind: 'fetchPin' }
   | { kind: 'dismissPin' }
+  | { kind: 'openInEditor' }
+  | { kind: 'openInSidebar' }
   | { kind: 'close' };
 
-export class WalkthroughPanel implements vscode.WebviewViewProvider {
+/**
+ * The walkthrough player. It lives in the side bar (a webview view, which the
+ * user can also drag to the secondary side bar) or in an editor tab beside the
+ * code. Only one is active: while the editor tab is open, the side bar view
+ * shows a pointer to it.
+ */
+export class WalkthroughPanel implements vscode.WebviewViewProvider, vscode.WebviewPanelSerializer, vscode.Disposable {
   static readonly viewId = 'nautilus.player';
+  static readonly editorViewType = 'nautilus.playerEditor';
   private view?: vscode.WebviewView;
+  private editor?: vscode.WebviewPanel;
   private lastModel: unknown;
 
   constructor(
@@ -56,51 +67,125 @@ export class WalkthroughPanel implements vscode.WebviewViewProvider {
     private readonly onMessage: (msg: PanelMessage) => void,
   ) {}
 
+  /** Whether the player is in an editor tab. */
+  get inEditor(): boolean {
+    return !!this.editor;
+  }
+
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
-    const media = vscode.Uri.joinPath(this.extensionUri, 'media');
-    view.webview.options = { enableScripts: true, localResourceRoots: [media] };
+    this.setup(view.webview, 'sidebar');
+    view.onDidChangeVisibility(() => view.visible && this.repost());
+    view.onDidDispose(() => (this.view = undefined));
+  }
+
+  /** Restores the editor tab after a window reload. */
+  async deserializeWebviewPanel(panel: vscode.WebviewPanel): Promise<void> {
+    this.adoptEditor(panel);
+  }
+
+  /** Move the player into an editor tab beside the code. */
+  openInEditor(): void {
+    if (this.editor) {
+      this.editor.reveal(undefined, true);
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      WalkthroughPanel.editorViewType,
+      'Walkthrough',
+      { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+      { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [this.media] },
+    );
+    this.adoptEditor(panel);
+  }
+
+  /** Close the editor tab; the side bar view takes over. */
+  openInSidebar(): void {
+    this.editor?.dispose(); // onDidDispose re-posts to the side bar
+    void vscode.commands.executeCommand(`${WalkthroughPanel.viewId}.focus`);
+  }
+
+  private adoptEditor(panel: vscode.WebviewPanel): void {
+    this.editor = panel;
+    panel.iconPath = vscode.Uri.joinPath(this.media, 'nautilus.svg');
+    panel.webview.options = { enableScripts: true, localResourceRoots: [this.media] };
+    this.setup(panel.webview, 'editor');
+    setPlayerColumn(panel.viewColumn);
+    panel.onDidChangeViewState(() => setPlayerColumn(panel.viewColumn));
+    panel.onDidDispose(() => {
+      if (this.editor === panel) {
+        this.editor = undefined;
+        setPlayerColumn(undefined);
+        this.repost();
+      }
+    });
+    this.repost();
+  }
+
+  private get media(): vscode.Uri {
+    return vscode.Uri.joinPath(this.extensionUri, 'media');
+  }
+
+  private setup(webview: vscode.Webview, host: 'sidebar' | 'editor'): void {
+    webview.options = { enableScripts: true, localResourceRoots: [this.media] };
     const nonce = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
-    const css = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'panel.css'));
-    const js = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'panel.js'));
+    const css = webview.asWebviewUri(vscode.Uri.joinPath(this.media, 'panel.css'));
+    const js = webview.asWebviewUri(vscode.Uri.joinPath(this.media, 'panel.js'));
     // Loaded lazily by the panel, only when a step has a diagram.
-    const mermaid = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'vendor', 'mermaid.min.js'));
-    view.webview.html = `<!DOCTYPE html>
+    const mermaid = webview.asWebviewUri(vscode.Uri.joinPath(this.media, 'vendor', 'mermaid.min.js'));
+    webview.html = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${view.webview.cspSource} https: data:; style-src ${view.webview.cspSource} 'unsafe-inline'; font-src ${view.webview.cspSource} data:; script-src 'nonce-${nonce}';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} https: data:; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource} data:; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${css}">
 </head>
-<body data-mermaid="${mermaid}">
+<body data-mermaid="${mermaid}" data-host="${host}">
 <div id="app"></div>
 <script nonce="${nonce}" src="${js}"></script>
 </body>
 </html>`;
-    view.webview.onDidReceiveMessage((m: PanelMessage) => this.onMessage(m));
-    view.onDidChangeVisibility(() => {
-      if (view.visible && this.lastModel) {
-        void view.webview.postMessage({ kind: 'model', model: this.lastModel });
-      }
-    });
+    webview.onDidReceiveMessage((m: PanelMessage) => this.onMessage(m));
+  }
+
+  /** The webview that shows the walkthrough. */
+  private get active(): vscode.Webview | undefined {
+    return (this.editor ?? this.view)?.webview;
+  }
+
+  private repost(): void {
+    if (this.lastModel) {
+      void this.active?.postMessage({ kind: 'model', model: this.lastModel });
+    }
+    if (this.editor && this.view) {
+      void this.view.webview.postMessage({ kind: 'model', model: { elsewhere: true } });
+    }
   }
 
   /** Lightweight message (e.g. caption updates) without a full re-render. */
   post(message: unknown): void {
-    void this.view?.webview.postMessage(message);
+    void this.active?.postMessage(message);
   }
 
   render(model: unknown): void {
     this.lastModel = model;
-    void this.view?.webview.postMessage({ kind: 'model', model });
+    this.repost();
   }
 
   reveal(): void {
-    if (this.view) {
+    if (this.editor) {
+      this.editor.reveal(undefined, true);
+    } else if (vscode.workspace.getConfiguration('nautilus.player').get('location') === 'editor') {
+      this.openInEditor();
+    } else if (this.view) {
       this.view.show(true);
     } else {
       void vscode.commands.executeCommand(`${WalkthroughPanel.viewId}.focus`);
     }
+  }
+
+  dispose(): void {
+    this.editor?.dispose();
   }
 }

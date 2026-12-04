@@ -427,6 +427,12 @@
                     "reveal": {
                       "description": "Open/reveal the first target (default true).",
                       "type": "boolean"
+                    },
+                    "dim": {
+                      "description": "Also dim the code around the targets, like a spotlight (opacity of the rest, e.g. 0.3). Default: no dimming.",
+                      "type": "number",
+                      "minimum": 0.05,
+                      "maximum": 1
                     }
                   },
                   "required": [

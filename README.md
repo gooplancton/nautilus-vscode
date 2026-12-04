@@ -77,7 +77,7 @@ How it runs:
 
 **Following along in the code.** Inside the spotlight, a second highlight moves with the narration, line by line, so you can see which part of the code is being explained. A narration line can name its spot (`"at": { "match": "return withRetry(" }`, searched inside the spotlight first). Otherwise, identifiers from the subtitle (`` `charge()` ``) are found in the spotlighted code and marked while the line is spoken. Traces do the same within the current hop. Setting: `nautilus.narration.followCode` (`auto` / `authored` / `off`).
 
-**Subtitles.** While narration plays, the sentence being spoken is highlighted in the walkthrough panel and shown, large, in a **subtitle bar** in VS Code's bottom panel, right under the code it's about. It opens once per walkthrough; **Nautilus: Show Subtitles** brings it back. Subtitles show each line's `show` text, so `OrderServiceAPI` reads as written while the voice says "Order Service A-P-I". Timing is per line. With Kokoro, each audio chunk's real length is read from its WAV header and its lines are spread across it. The OS voices speak one line at a time, so their boundaries are exact. Settings: `nautilus.subtitles.enabled`, `nautilus.subtitles.autoReveal`, `nautilus.subtitles.fontSize`. Narration written as prose (no lists or code blocks) gets the in-panel highlight; other narration still gets the subtitle bar.
+**Subtitles.** While narration plays, the sentence being spoken is highlighted in the walkthrough panel, and the panel scrolls to keep it in view. Narration that isn't displayed sentence by sentence (lists, code) shows the current sentence in a caption line under the step. The text shown is each line's `show` text, so `OrderServiceAPI` reads as written while the voice says "Order Service A-P-I". Timing is per line. With Kokoro, each audio chunk's real length is read from its WAV header and its lines are spread across it. The OS voices speak one line at a time, so their boundaries are exact. Turn it off with `nautilus.subtitles.enabled`.
 
 Settings: `nautilus.tts.kokoro.voice`, `nautilus.tts.kokoro.model` (bf16, or 8/6/4-bit quantized), `nautilus.tts.kokoro.langCode`, `nautilus.tts.rate` (speed), `nautilus.tts.prefetch` (`all` / `next` / `off`). To use a speech server you already run (your own `mlx_audio.server`, or [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) on another machine), set `nautilus.tts.kokoro.serverUrl`. Any OpenAI-compatible `/v1/audio/speech` endpoint works.
 
@@ -156,6 +156,13 @@ A clarifying question often deserves more than a sentence. It might need its own
 
 In the file, a detour is just steps with `"detour": { "id", "title", "from" }`, placed after their `from` step. Authors can write them directly for tangents worth offering but not forcing.
 
+## Where the player lives
+
+The player opens in its own side bar view. To keep the file explorer visible at the same time:
+
+- **Move it to the editor area:** the ⧉ button in the view's title bar, or **Nautilus: Move Player to the Editor Area**. It opens as a tab beside your code, which keeps opening in the other editor group. You can drag the tab to any group or split. ⇤ in its header moves it back. Set `nautilus.player.location` to `editor` to always open it there. After a window reload, the tab comes back.
+- **Or drag the side bar view** to the secondary side bar (the right-hand one): VS Code remembers where you put it.
+
 ## Pinned commits
 
 A walkthrough describes the code at one point in time. Its `commit` (and `branch`) record which, so you know when it may have drifted:
@@ -191,7 +198,7 @@ Over plain MCP the server can't push, so learner actions are queued for `wait_fo
 
 ## Commands & keys
 
-**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Toggle Spotlight** (`Ctrl/Cmd+Alt+L`), **Check Out the Walkthrough's Commit** / **Return from the Walkthrough's Commit**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Show Subtitles**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Diagnose opencode Connection**, **Set opencode Server Password**, **Copy MCP Config**, **Install Agent Skills**, **Restart MCP Server**, **Show Log**.
+**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Toggle Spotlight** (`Ctrl/Cmd+Alt+L`), **Check Out the Walkthrough's Commit** / **Return from the Walkthrough's Commit**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Move Player to the Editor Area** / **Back to the Sidebar**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Diagnose opencode Connection**, **Set opencode Server Password**, **Copy MCP Config**, **Install Agent Skills**, **Restart MCP Server**, **Show Log**.
 
 ## Architecture
 
@@ -221,7 +228,6 @@ src/vscode/      editor side effects
   kokoroSetup.ts guided mlx-audio install
   exercise.ts    baseline snapshots + submission diffs
   panel.ts       sidebar webview host
-  subtitles.ts   bottom-panel subtitle bar
   changes.ts     step diffs: checkpoint documents, Open diff, added-line highlights
 src/extension.ts controller: Session changes → spotlight, narration, panel; panel messages → Session
 media/           webview UI (dependency-free JS + CSS using VS Code theme variables)

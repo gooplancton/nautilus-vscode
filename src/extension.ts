@@ -17,6 +17,7 @@ import { OpencodeBridge, extractSessionId } from './opencode/bridge';
 import { ResolvedLocation, resolveLocation, toRelative, toUri, workspaceRoot } from './vscode/anchors';
 import { ExerciseTracker } from './vscode/exercise';
 import { PanelMessage, WalkthroughPanel } from './vscode/panel';
+import { codeColumn } from './vscode/columns';
 import { Spotlight } from './vscode/spotlight';
 import { EngineStatus } from './tts/kokoro';
 import { NarrationPlan, Segment, captionIdentifiers, narrationPlan, traceSegments } from './core/speech';
@@ -25,7 +26,6 @@ import { partsView } from './core/parts';
 import { PinView, pinView, shortSha, walkthroughPaths } from './core/pin';
 import { ResolvedRange } from './task/checkpoints';
 import { runKokoroSetup } from './vscode/kokoroSetup';
-import { SubtitlesView } from './vscode/subtitles';
 import { CHECKPOINT_SCHEME, ChangeDecorations, CheckpointContentProvider, openStepDiff } from './vscode/changes';
 import { GitCheckpoints } from './task/checkpoints';
 import { CallNode, TaskHost, finalChange } from './core/tools';
@@ -47,7 +47,7 @@ class Controller implements vscode.Disposable, McpHost {
   readonly session = new Session();
   private readonly out = vscode.window.createOutputChannel('Nautilus');
   private readonly md = new MarkdownIt({ html: false, linkify: true, breaks: false });
-  private readonly spotlight = new Spotlight();
+  private readonly spotlight: Spotlight;
   private readonly exercises = new ExerciseTracker();
   private readonly panel: WalkthroughPanel;
   private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
@@ -68,7 +68,6 @@ class Controller implements vscode.Disposable, McpHost {
   private speaking = false;
   private lastWalkthrough?: NormalizedWalkthrough;
   private files: string[] = [];
-  private readonly subtitles = new SubtitlesView();
   private readonly changeDecorations = new ChangeDecorations();
   private readonly narrationFocus = new NarrationFocus();
   /** The learner switched the spotlight off for this step. */
@@ -97,6 +96,7 @@ class Controller implements vscode.Disposable, McpHost {
   private pendingUserLoad = false;
 
   constructor(private readonly ctx: vscode.ExtensionContext) {
+    this.spotlight = new Spotlight(vscode.Uri.joinPath(ctx.extensionUri, 'media'));
     this.tts = createTts(readTtsConfig(), this.ttsEnv());
     this.panel = new WalkthroughPanel(ctx.extensionUri, (m) => void this.onPanelMessage(m).catch((e) => this.showError(e)));
     this.disposables.push(
@@ -110,9 +110,8 @@ class Controller implements vscode.Disposable, McpHost {
       vscode.window.registerWebviewViewProvider(WalkthroughPanel.viewId, this.panel, {
         webviewOptions: { retainContextWhenHidden: true },
       }),
-      vscode.window.registerWebviewViewProvider(SubtitlesView.viewId, this.subtitles, {
-        webviewOptions: { retainContextWhenHidden: true },
-      }),
+      vscode.window.registerWebviewPanelSerializer(WalkthroughPanel.editorViewType, this.panel),
+      this.panel,
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('nautilus.tts')) {
           this.recreateTts();
@@ -140,7 +139,7 @@ class Controller implements vscode.Disposable, McpHost {
     });
     void this.initGit();
     this.session.events.onListeningChange(() => this.render());
-    this.status.command = `${WalkthroughPanel.viewId}.focus`;
+    this.status.command = 'nautilus.showPlayer';
     this.registerCommands();
     void this.refreshFiles();
     void this.restartMcp();
@@ -486,7 +485,7 @@ class Controller implements vscode.Disposable, McpHost {
         this.locs.set(i, states);
       } else if (block.type === 'highlight') {
         const states = await Promise.all(block.targets.map((t) => this.resolve(t.at, t.note)));
-        this.spotlight.highlight(states.flatMap((s) => (s.resolved ? [{ loc: s.resolved, note: s.note }] : [])));
+        this.spotlight.highlight(states.flatMap((s) => (s.resolved ? [{ loc: s.resolved, note: s.note }] : [])), block.dim);
         if (block.reveal !== false) {
           reveal ??= states.find((s) => s.resolved)?.resolved;
         }
@@ -520,6 +519,21 @@ class Controller implements vscode.Disposable, McpHost {
     this.changeDecorations.set(live ? change?.files : undefined);
     if (step.task?.status === 'your_turn') {
       this.refreshLiveChange();
+    }
+    // Nothing spotlighted by the agent: the change itself is the spotlight.
+    if (live && change && !step.blocks.some((b) => b.type === 'spotlight' || (b.type === 'highlight' && b.dim !== undefined))) {
+      const targets: ResolvedLocation[] = [];
+      for (const f of change.files) {
+        if (f.status === 'deleted') {
+          continue;
+        }
+        for (const [a, b] of f.addedRanges ?? []) {
+          targets.push({ location: { path: f.path, lines: [a, b] }, uri: toUri(f.path), range: new vscode.Range(a - 1, 0, b - 1, Number.MAX_SAFE_INTEGER), resolvedBy: 'lines' });
+        }
+      }
+      if (targets.length) {
+        this.spotlight.spotlight(targets, 0.3);
+      }
     }
     if (!reveal && live && change) {
       const first = this.changeDecorations.first(change.files);
@@ -682,11 +696,7 @@ class Controller implements vscode.Disposable, McpHost {
     const token = this.activation;
     this.speaking = true;
     this.render();
-    const subtitles = vscode.workspace.getConfiguration('nautilus.subtitles');
-    const captions = subtitles.get('enabled', true) && this.tts.name !== 'off';
-    if (captions && subtitles.get('autoReveal', true)) {
-      void this.subtitles.revealOnce(this.session.walkthrough);
-    }
+    const captions = vscode.workspace.getConfiguration('nautilus.subtitles').get('enabled', true) && this.tts.name !== 'off';
     try {
       await this.tts.speak(
         segs.map((x) => x.speech),
@@ -702,7 +712,7 @@ class Controller implements vscode.Disposable, McpHost {
               void this.followCode(seg);
             }
             if (captions) {
-              this.showCaption(step.title, seg);
+              this.showCaption(seg);
             }
           },
         },
@@ -717,15 +727,12 @@ class Controller implements vscode.Disposable, McpHost {
     }
   }
 
-  /** Subtitle bar + sentence highlight in the panel. */
-  private showCaption(context: string | undefined, seg?: { caption: string; block: number; local: number; nodes?: string[] }): void {
-    if (!seg) {
-      this.subtitles.show(undefined);
-      this.panel.post({ kind: 'caption', caption: null });
-      return;
-    }
-    this.subtitles.show({ html: this.md.renderInline(seg.caption), context });
-    this.panel.post({ kind: 'caption', caption: { block: seg.block, seg: seg.local, nodes: seg.nodes } });
+  /** The sentence being spoken, highlighted in the panel (or shown under it when the narration isn't displayed as sentences). */
+  private showCaption(seg?: { caption: string; block: number; local: number; nodes?: string[] }): void {
+    this.panel.post({
+      kind: 'caption',
+      caption: seg ? { block: seg.block, seg: seg.local, nodes: seg.nodes, html: this.md.renderInline(seg.caption) } : null,
+    });
   }
 
   /** The step's main spotlighted code (first spotlight target, else first highlight target). */
@@ -1009,13 +1016,13 @@ class Controller implements vscode.Disposable, McpHost {
     const left = checkpointUriOf(range.from, path);
     const right = range.to ? checkpointUriOf(range.to, path) : toUri(path);
     if (status === 'deleted') {
-      await vscode.window.showTextDocument(left, { preview: true, preserveFocus: true, viewColumn: vscode.ViewColumn.One });
+      await vscode.window.showTextDocument(left, { preview: true, preserveFocus: true, viewColumn: codeColumn() });
       return;
     }
     await vscode.commands.executeCommand('vscode.diff', left, right, `${path} (${range.label})`, {
       preview: true,
       preserveFocus: true,
-      viewColumn: vscode.ViewColumn.One,
+      viewColumn: codeColumn(),
     });
   }
 
@@ -1073,7 +1080,7 @@ class Controller implements vscode.Disposable, McpHost {
       parts: partsModel,
       pin: this.pin && (this.pin.state === 'match' || !this.pinDismissed.has(this.pin.commit)) ? this.pin : undefined,
       spotlightOff: this.spotlightOff,
-      hasSpotlight: !!step?.blocks.some((b) => b.type === 'spotlight' || b.type === 'highlight' || b.type === 'trace'),
+      hasSpotlight: this.spotlight.hasFocus || !!step?.blocks.some((b) => b.type === 'spotlight' || b.type === 'highlight' || b.type === 'trace'),
       traceNav: (() => {
         const tr = this.manualTrace();
         return tr && { hasNext: tr.current < tr.count - 1, hasPrev: tr.current > 0, hop: tr.current + 1, count: tr.count };
@@ -1374,6 +1381,12 @@ class Controller implements vscode.Disposable, McpHost {
             .then((c) => c && this.returnFromPin().catch((e) => this.showError(e)));
         }
         return;
+      case 'openInEditor':
+        this.panel.openInEditor();
+        return;
+      case 'openInSidebar':
+        this.panel.openInSidebar();
+        return;
       case 'checkoutPin':
         return this.checkoutPin();
       case 'returnFromPin':
@@ -1534,7 +1547,7 @@ class Controller implements vscode.Disposable, McpHost {
             checkpointUriOf(from, m.path),
             checkpointUriOf(change.to, m.path),
             `${m.path} (${st.title})`,
-            { preview: true },
+            { preview: true, viewColumn: codeColumn() },
           );
         } else {
           await openStepDiff(from, file, st.title);
@@ -1618,7 +1631,7 @@ class Controller implements vscode.Disposable, McpHost {
     if (m) {
       await this.spotlight.reveal(r, false);
     } else {
-      await vscode.window.showTextDocument(r.uri, { preview: false, viewColumn: vscode.ViewColumn.One });
+      await vscode.window.showTextDocument(r.uri, { preview: false, viewColumn: codeColumn() });
     }
   }
 
@@ -1643,6 +1656,9 @@ class Controller implements vscode.Disposable, McpHost {
     reg('nautilus.replayNarration', () => this.speak());
     reg('nautilus.toggleSpotlight', () => this.session.walkthrough && this.toggleSpotlight());
     reg('nautilus.checkoutWalkthroughCommit', () => this.checkoutPin());
+    reg('nautilus.openPlayerInEditor', () => this.panel.openInEditor());
+    reg('nautilus.showPlayer', () => this.panel.reveal());
+    reg('nautilus.openPlayerInSidebar', () => this.panel.openInSidebar());
     reg('nautilus.returnFromWalkthroughCommit', async () => {
       if (!this.pinReturn) {
         void vscode.window.showInformationMessage("Nautilus didn't check out a walkthrough commit, so there's nothing to return from.");
@@ -1701,7 +1717,6 @@ class Controller implements vscode.Disposable, McpHost {
         void vscode.commands.executeCommand('nautilus.tryPronunciation');
       }
     });
-    reg('nautilus.showSubtitles', () => vscode.commands.executeCommand(`${SubtitlesView.viewId}.focus`));
     reg('nautilus.setOpencodePassword', async () => {
       const pw = await vscode.window.showInputBox({
         prompt: 'Password of the opencode server set in "nautilus.opencode.url" (username "opencode"). Leave empty to clear.',

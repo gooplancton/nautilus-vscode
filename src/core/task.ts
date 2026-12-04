@@ -151,7 +151,7 @@ export class TaskOps {
       blocks.push({ type: 'narrate', lines: input.narration });
     }
     if (input.touchpoints?.length) {
-      blocks.push({ type: 'highlight', targets: input.touchpoints });
+      blocks.push({ type: 'highlight', targets: input.touchpoints, dim: 0.3 });
     }
     blocks.push(...(input.decisions ?? []).map((d) => ({ type: 'decision', ...(d as object) })));
     return parseBlocks(blocks);

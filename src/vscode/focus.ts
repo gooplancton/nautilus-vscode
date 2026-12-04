@@ -11,10 +11,8 @@ import * as vscode from 'vscode';
 export class NarrationFocus implements vscode.Disposable {
   private readonly lineType = vscode.window.createTextEditorDecorationType({
     isWholeLine: true,
+    // No left border: it would be drawn over the text (see spotlight.ts).
     backgroundColor: new vscode.ThemeColor('editor.findMatchHighlightBackground'),
-    borderWidth: '0 0 0 3px',
-    borderStyle: 'solid',
-    borderColor: new vscode.ThemeColor('editorCursor.foreground'),
     overviewRulerColor: new vscode.ThemeColor('editorCursor.foreground'),
     overviewRulerLane: vscode.OverviewRulerLane.Right,
   });

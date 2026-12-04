@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { codeColumn } from './columns';
 import { ResolvedLocation } from './anchors';
 
 interface FileDecorations {
@@ -14,21 +15,18 @@ interface FileDecorations {
  * and coming back keeps the spotlight.
  */
 export class Spotlight implements vscode.Disposable {
-  private readonly focusType = vscode.window.createTextEditorDecorationType({
-    isWholeLine: true,
-    backgroundColor: new vscode.ThemeColor('editor.rangeHighlightBackground'),
-    borderWidth: '0 0 0 3px',
-    borderStyle: 'solid',
-    borderColor: new vscode.ThemeColor('focusBorder'),
-    overviewRulerColor: new vscode.ThemeColor('focusBorder'),
-    overviewRulerLane: vscode.OverviewRulerLane.Full,
-  });
+  private focusType: vscode.TextEditorDecorationType;
   private readonly noteType = vscode.window.createTextEditorDecorationType({});
   /** One dim type per opacity value (opacity is fixed at type creation). */
   private readonly dimTypes = new Map<number, vscode.TextEditorDecorationType>();
   private files = new Map<string, FileDecorations>();
   /** Temporarily off (to look around): decorations are kept but not drawn. */
   private enabled = true;
+
+  /** Something is spotlighted or highlighted. */
+  get hasFocus(): boolean {
+    return [...this.files.values()].some((f) => f.focusRanges.length > 0);
+  }
 
   get isEnabled(): boolean {
     return this.enabled;
@@ -40,8 +38,17 @@ export class Spotlight implements vscode.Disposable {
   }
   private readonly subs: vscode.Disposable[] = [];
 
-  constructor() {
-    this.subs.push(vscode.window.onDidChangeVisibleTextEditors(() => this.applyAll()));
+  constructor(private readonly media: vscode.Uri) {
+    this.focusType = createFocusType(media);
+    this.subs.push(
+      vscode.window.onDidChangeVisibleTextEditors(() => this.applyAll()),
+      // The gutter bar's colour is baked into its image: redo it for the new theme.
+      vscode.window.onDidChangeActiveColorTheme(() => {
+        this.focusType.dispose();
+        this.focusType = createFocusType(this.media);
+        this.applyAll();
+      }),
+    );
   }
 
   clear(): void {
@@ -67,12 +74,22 @@ export class Spotlight implements vscode.Disposable {
     this.applyAll();
   }
 
-  highlight(targets: { loc: ResolvedLocation; note?: string }[]): void {
+  /** Mark targets (each with its own note); with `dim`, also dim the rest of their files. */
+  highlight(targets: { loc: ResolvedLocation; note?: string }[], dim?: number): void {
     for (const { loc, note } of targets) {
       const f = this.file(loc.uri);
       f.focusRanges.push(loc.range);
+      if (dim !== undefined) {
+        f.dimOpacity = dim;
+      }
       if (note) {
         f.notes.push({ range: loc.range, text: note });
+      }
+    }
+    if (dim !== undefined) {
+      for (const { loc } of targets) {
+        const f = this.file(loc.uri);
+        f.dimRanges = complement(f.focusRanges);
       }
     }
     this.applyAll();
@@ -82,7 +99,7 @@ export class Spotlight implements vscode.Disposable {
     const editor = await vscode.window.showTextDocument(loc.uri, {
       preview: false,
       preserveFocus,
-      viewColumn: vscode.ViewColumn.One,
+      viewColumn: codeColumn(),
     });
     const lines = loc.range.end.line - loc.range.start.line;
     const visible = editor.visibleRanges[0];
@@ -172,4 +189,22 @@ function complement(focus: vscode.Range[]): vscode.Range[] {
 
 function round(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+/**
+ * The focus decoration: a tinted background, and a bar in the gutter. Not a
+ * left border: VS Code draws a whole-line border inside the text area, over the
+ * first characters of lines that start in column 0.
+ */
+function createFocusType(media: vscode.Uri): vscode.TextEditorDecorationType {
+  const kind = vscode.window.activeColorTheme.kind;
+  const light = kind === vscode.ColorThemeKind.Light || kind === vscode.ColorThemeKind.HighContrastLight;
+  return vscode.window.createTextEditorDecorationType({
+    isWholeLine: true,
+    backgroundColor: new vscode.ThemeColor('editor.rangeHighlightBackground'),
+    gutterIconPath: vscode.Uri.joinPath(media, light ? 'focus-bar-light.svg' : 'focus-bar-dark.svg'),
+    gutterIconSize: 'cover',
+    overviewRulerColor: new vscode.ThemeColor('focusBorder'),
+    overviewRulerLane: vscode.OverviewRulerLane.Full,
+  });
 }

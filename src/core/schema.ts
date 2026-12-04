@@ -137,6 +137,7 @@ export const HighlightBlockSchema = z
       )
       .min(1),
     reveal: z.boolean().optional().describe('Open/reveal the first target (default true).'),
+    dim: z.number().min(0.05).max(1).optional().describe('Also dim the code around the targets, like a spotlight (opacity of the rest, e.g. 0.3). Default: no dimming.'),
   })
   .describe('Highlight several ranges (possibly across files) without dimming, each with an optional note.');
 

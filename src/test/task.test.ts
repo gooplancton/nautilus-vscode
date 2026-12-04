@@ -60,6 +60,7 @@ const PLAN = {
   title: 'Add retry to payment capture',
   brief: 'Retry transient failures when capturing payments.',
   acceptance: ['Transient errors are retried 3 times', 'Tests cover the retry'],
+  touchpoints: [{ at: { path: 'pay.ts', match: 'charge(' }, note: 'wrapped in step 2' }],
   steps: [
     { id: 'retry-policy', title: 'Retry policy', author: 'agent', summary: 'A small `withRetry` helper.', files: ['retry.ts'] },
     { id: 'use-it', title: 'Use it in capture', author: 'agent', summary: 'Wrap `charge()`.', files: ['pay.ts'] },
@@ -84,6 +85,8 @@ test('guided task: plan → agent step with a revision → learner step → pair
   assert.deepEqual(plan.stepIds, ['retry-policy', 'use-it', 'tests']);
   assert.equal(s.currentStep!.id, 'plan');
   assert.equal(s.walkthrough!.task!.phase, 'planning');
+  const touch = s.currentStep!.blocks.find((b) => b.type === 'highlight');
+  assert.equal(touch?.type === 'highlight' && touch.dim, 0.3, 'touchpoints dim the code around them, like a spotlight');
   await assert.rejects(call('begin_step', { stepId: 'retry-policy' }), /not been approved/);
 
   // Learner: flip an author, must answer the decision before approving.

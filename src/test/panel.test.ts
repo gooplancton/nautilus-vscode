@@ -140,3 +140,43 @@ test('panel: pinned-commit banner states', { skip: !chromium && 'Playwright not 
     await browser.close();
   }
 });
+
+test('panel: editor-area host, side bar placeholder, caption line', { skip: !chromium && 'Playwright not installed' }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e: Error) => errors.push(String(e)));
+    const show = async (m: unknown) => {
+      await page.evaluate((x: unknown) => window.postMessage({ kind: 'model', model: x }, '*'), m);
+      await page.waitForTimeout(50);
+    };
+    const sent = () => page.evaluate(() => (window as any).sent);
+
+    // Side bar while the player is in an editor tab.
+    await page.setContent(html());
+    await show({ elsewhere: true });
+    assert.match((await page.textContent('#app')) ?? '', /open in the editor area/);
+    await page.click('button:text-is("Move it back here")');
+    assert.deepEqual((await sent()).at(-1), { kind: 'openInSidebar' });
+
+    // In the editor area: a dock button in the header.
+    await page.setContent(html().replace('<body class="vscode-dark">', '<body class="vscode-dark" data-host="editor">'));
+    await show(model({ parts: undefined }));
+    await page.click('header button[title^="Move the player back"]');
+    assert.deepEqual((await sent()).at(-1), { kind: 'openInSidebar' });
+
+    // A sentence with no matching segment in the panel shows under the step, then hides.
+    assert.equal(await page.locator('.caption-line').isVisible(), false);
+    await page.evaluate(() => window.postMessage({ kind: 'caption', caption: { block: 9, seg: 0, html: 'Look at <code>charge()</code>.' } }, '*'));
+    await page.waitForTimeout(50);
+    assert.equal(await page.locator('.caption-line').isVisible(), true);
+    assert.equal(await page.textContent('.caption-line'), 'Look at charge().');
+    await page.evaluate(() => window.postMessage({ kind: 'caption', caption: null }, '*'));
+    await page.waitForTimeout(50);
+    assert.equal(await page.locator('.caption-line').isVisible(), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});

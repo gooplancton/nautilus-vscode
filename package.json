@@ -1,8 +1,8 @@
 {
   "name": "nautilus-walkthroughs",
-  "displayName": "Nautilus \u2014 Interactive Code Walkthroughs",
+  "displayName": "Nautilus — Interactive Code Walkthroughs",
   "description": "Agent-authored, interactive walkthroughs of your codebase: spotlight, narration, quizzes and exercises. Agents can drive and edit them live over MCP.",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "publisher": "nautilus",
   "repository": {
     "type": "git",
@@ -24,7 +24,8 @@
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onWebviewPanel:nautilus.playerEditor"
   ],
   "contributes": {
     "viewsContainers": {
@@ -32,13 +33,6 @@
         {
           "id": "nautilus",
           "title": "Nautilus",
-          "icon": "media/nautilus.svg"
-        }
-      ],
-      "panel": [
-        {
-          "id": "nautilus-subtitles",
-          "title": "Nautilus Subtitles",
           "icon": "media/nautilus.svg"
         }
       ]
@@ -50,19 +44,12 @@
           "id": "nautilus.player",
           "name": "Walkthrough"
         }
-      ],
-      "nautilus-subtitles": [
-        {
-          "type": "webview",
-          "id": "nautilus.subtitles",
-          "name": "Subtitles"
-        }
       ]
     },
     "commands": [
       {
         "command": "nautilus.open",
-        "title": "Open Walkthrough\u2026",
+        "title": "Open Walkthrough…",
         "category": "Nautilus",
         "icon": "$(book)"
       },
@@ -127,7 +114,7 @@
       },
       {
         "command": "nautilus.linkSession",
-        "title": "Link Walkthrough to opencode Session\u2026",
+        "title": "Link Walkthrough to opencode Session…",
         "category": "Nautilus",
         "icon": "$(link)"
       },
@@ -147,13 +134,8 @@
         "category": "Nautilus"
       },
       {
-        "command": "nautilus.showSubtitles",
-        "title": "Show Subtitles",
-        "category": "Nautilus"
-      },
-      {
         "command": "nautilus.tryPronunciation",
-        "title": "Try Pronunciation\u2026",
+        "title": "Try Pronunciation…",
         "category": "Nautilus"
       },
       {
@@ -166,6 +148,17 @@
         "title": "Toggle Spotlight (look around)",
         "category": "Nautilus",
         "enablement": "nautilus.active"
+      },
+      {
+        "command": "nautilus.openPlayerInEditor",
+        "title": "Move Player to the Editor Area",
+        "category": "Nautilus",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "nautilus.openPlayerInSidebar",
+        "title": "Move Player Back to the Sidebar",
+        "category": "Nautilus"
       },
       {
         "command": "nautilus.checkoutWalkthroughCommit",
@@ -210,6 +203,11 @@
         {
           "command": "nautilus.linkSession",
           "when": "view == nautilus.player && nautilus.active",
+          "group": "navigation"
+        },
+        {
+          "command": "nautilus.openPlayerInEditor",
+          "when": "view == nautilus.player",
           "group": "navigation"
         }
       ]
@@ -356,7 +354,7 @@
         "nautilus.mcp.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Also run a local Streamable-HTTP MCP server for other agents (Claude Code, Copilot, Cursor\u2026). Not needed for opencode v2."
+          "description": "Also run a local Streamable-HTTP MCP server for other agents (Claude Code, Copilot, Cursor…). Not needed for opencode v2."
         },
         "nautilus.mcp.port": {
           "type": "number",
@@ -460,19 +458,7 @@
         "nautilus.subtitles.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Show subtitles while narration plays: the current sentence in the bottom-panel subtitle bar, highlighted in the walkthrough panel."
-        },
-        "nautilus.subtitles.autoReveal": {
-          "type": "boolean",
-          "default": true,
-          "description": "Open the subtitle bar (bottom panel) when a walkthrough starts narrating. Once per walkthrough; if you close it, it stays closed."
-        },
-        "nautilus.subtitles.fontSize": {
-          "type": "number",
-          "default": 20,
-          "minimum": 10,
-          "maximum": 48,
-          "description": "Font size of the subtitle bar, in pixels."
+          "description": "Follow the narration in the walkthrough panel: the sentence being spoken is highlighted (or shown under the step when the narration isn't written as sentences)."
         },
         "nautilus.narration.followCode": {
           "type": "string",
@@ -488,6 +474,19 @@
             "No moving highlight"
           ],
           "description": "A second highlight inside the spotlight that follows the narration line by line."
+        },
+        "nautilus.player.location": {
+          "type": "string",
+          "enum": [
+            "sidebar",
+            "editor"
+          ],
+          "enumDescriptions": [
+            "The Nautilus view in the side bar (drag it to the secondary side bar to keep the file explorer open).",
+            "A tab in the editor area, beside the code."
+          ],
+          "default": "sidebar",
+          "description": "Where the walkthrough player opens. Also switchable any time with the ⧉ button in its header."
         }
       }
     }

@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { codeColumn } from './columns';
 import { ChangedFile } from '../core/schema';
 import { GitCheckpoints } from '../task/checkpoints';
 import { toUri } from './anchors';
@@ -23,10 +24,10 @@ export function checkpointUri(commit: string, path: string): vscode.Uri {
 export async function openStepDiff(commit: string, file: ChangedFile | { path: string; status?: string }, label: string): Promise<void> {
   const left = checkpointUri(commit, file.path);
   if (file.status === 'deleted') {
-    await vscode.window.showTextDocument(left, { preview: true });
+    await vscode.window.showTextDocument(left, { preview: true, viewColumn: codeColumn() });
     return;
   }
-  await vscode.commands.executeCommand('vscode.diff', left, toUri(file.path), `${file.path} (${label})`, { preview: true });
+  await vscode.commands.executeCommand('vscode.diff', left, toUri(file.path), `${file.path} (${label})`, { preview: true, viewColumn: codeColumn() });
 }
 
 /** Marks the lines a step added/changed, in the real files. */
@@ -36,9 +37,6 @@ export class ChangeDecorations implements vscode.Disposable {
     backgroundColor: new vscode.ThemeColor('diffEditor.insertedLineBackground'),
     overviewRulerColor: new vscode.ThemeColor('editorOverviewRuler.addedForeground'),
     overviewRulerLane: vscode.OverviewRulerLane.Left,
-    borderWidth: '0 0 0 3px',
-    borderStyle: 'solid',
-    borderColor: new vscode.ThemeColor('editorGutter.addedBackground'),
   });
   private files = new Map<string, [number, number][]>();
   private readonly sub = vscode.window.onDidChangeVisibleTextEditors(() => this.apply());
