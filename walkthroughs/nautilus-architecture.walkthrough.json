@@ -5,6 +5,7 @@
     {
       "id": "big-picture",
       "title": "The big picture",
+      "part": "Foundations",
       "blocks": [
         {
           "type": "diagram",
@@ -71,6 +72,7 @@
     {
       "id": "schema",
       "title": "Blocks are a discriminated union",
+      "part": "Foundations",
       "blocks": [
         {
           "type": "spotlight",
@@ -105,6 +107,7 @@
     {
       "id": "anchors",
       "title": "Anchors that survive code drift",
+      "part": "Foundations",
       "blocks": [
         {
           "type": "spotlight",
@@ -179,6 +182,7 @@
     {
       "id": "quiz-anchors",
       "title": "Check: anchors",
+      "part": "Foundations",
       "blocks": [
         {
           "type": "quiz",
@@ -204,6 +208,7 @@
     {
       "id": "activation",
       "title": "From state change to spotlight",
+      "part": "Runtime",
       "blocks": [
         {
           "type": "highlight",
@@ -249,6 +254,7 @@
     {
       "id": "click-to-spotlight",
       "title": "From a click to a spotlight",
+      "part": "Runtime",
       "blocks": [
         {
           "type": "trace",
@@ -301,6 +307,7 @@
     {
       "id": "long-poll",
       "title": "How the agent hears the learner",
+      "part": "Agents",
       "blocks": [
         {
           "type": "spotlight",
@@ -339,6 +346,7 @@
     {
       "id": "exercise",
       "title": "Your turn: a new MCP tool",
+      "part": "Agents",
       "blocks": [
         {
           "type": "exercise",

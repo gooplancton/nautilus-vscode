@@ -92,6 +92,11 @@
             "type": "string",
             "description": "Short step title."
           },
+          "part": {
+            "description": "Name of the part (chapter) this step belongs to, e.g. \"Book building\". A part is a run of consecutive main-path steps with the same value; detour steps belong to the part of the step they branch from.",
+            "type": "string",
+            "minLength": 1
+          },
           "blocks": {
             "type": "array",
             "items": {
@@ -798,7 +803,11 @@
                         ],
                         "additionalProperties": false
                       },
-                      "description": "The call chain, in call order: each hop is spotlighted in turn, in sync with its narration."
+                      "description": "The call chain, in call order. The learner steps through it hop by hop (Next hop); each hop is narrated when shown."
+                    },
+                    "autoplay": {
+                      "description": "Play all hops in one go when the step opens, instead of hop by hop on click. Default false.",
+                      "type": "boolean"
                     }
                   },
                   "required": [

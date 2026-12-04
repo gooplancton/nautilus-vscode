@@ -228,7 +228,8 @@ export const TraceBlockSchema = z
         }),
       )
       .min(2)
-      .describe('The call chain, in call order: each hop is spotlighted in turn, in sync with its narration.'),
+      .describe('The call chain, in call order. The learner steps through it hop by hop (Next hop); each hop is narrated when shown.'),
+    autoplay: z.boolean().optional().describe('Play all hops in one go when the step opens, instead of hop by hop on click. Default false.'),
   })
   .describe('Animated tour through a call chain: hop by hop, the spotlight follows the calls while each hop is narrated.');
 
@@ -336,6 +337,13 @@ export const StepSchema = z
       .optional()
       .describe('Stable identifier (letters, digits, - _ .). Auto-assigned if omitted. Used by MCP tools to address steps.'),
     title: z.string().describe('Short step title.'),
+    part: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        'Name of the part (chapter) this step belongs to, e.g. "Book building". A part is a run of consecutive main-path steps with the same value; detour steps belong to the part of the step they branch from.',
+      ),
     blocks: z.array(BlockSchema).describe('Building blocks, executed/rendered together in order.'),
     detour: DetourRefSchema.optional().describe(
       'Marks this step as part of a detour (an optional side trip) instead of the main path. Normally set by add_detour.',

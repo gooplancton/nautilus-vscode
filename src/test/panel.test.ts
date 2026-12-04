@@ -1,0 +1,101 @@
+/**
+ * Renders the real panel (media/panel.js + panel.css) in headless Chromium.
+ * Skipped when Playwright isn't installed (it is not a project dependency).
+ */
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { test } from 'node:test';
+
+let chromium: any;
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  chromium = require('playwright').chromium;
+} catch {
+  chromium = undefined;
+}
+
+const ROOT = path.join(__dirname, '..', '..');
+const html = () => `<!DOCTYPE html><html><head><style>${fs.readFileSync(path.join(ROOT, 'media/panel.css'), 'utf8')}</style></head>
+<body class="vscode-dark"><div id="app"></div>
+<script>window.sent=[];window.acquireVsCodeApi=()=>({postMessage:m=>sent.push(m),getState:()=>undefined,setState:()=>{}});</script>
+<script>${fs.readFileSync(path.join(ROOT, 'media/panel.js'), 'utf8')}</script></body></html>`;
+
+const parts = (current: number, isPartStart: boolean) => ({
+  current,
+  count: 3,
+  isPartStart,
+  boundaries: [2, 4],
+  parts: [
+    { index: 0, name: 'Basics', current: current === 0, steps: [{ index: 0, title: 'Intro', complete: true }, { index: 1, title: 'Model', complete: true }] },
+    { index: 1, name: 'Book building', current: current === 1, steps: [{ index: 2, title: 'Build', complete: false, current: true }, { index: 3, title: 'Render', complete: false }] },
+    { index: 2, name: 'Release', current: current === 2, steps: [{ index: 4, title: 'Ship', complete: false }] },
+  ],
+});
+
+const model = (extra: Record<string, unknown> = {}) => ({
+  loaded: true,
+  title: 'Book pipeline',
+  index: 2,
+  mainIndex: 2,
+  count: 5,
+  isFirst: false,
+  isLast: false,
+  stepComplete: true,
+  hasNarration: true,
+  speaking: false,
+  tts: 'os',
+  files: [],
+  notices: [],
+  offers: [],
+  questions: [],
+  hasSpotlight: true,
+  spotlightOff: false,
+  steps: [0, 1, 2, 3, 4].map((i) => ({ index: i, title: `s${i}`, complete: i < 2, partStart: i === 2 || i === 4 })),
+  parts: parts(1, true),
+  step: { id: 'build', title: 'Build', blocks: [{ type: 'markdown', index: 0, html: '<p>Hi</p>' }] },
+  ...extra,
+});
+
+test('panel: parts header, banner, pip gaps, outline; hop-aware nav; spotlight toggle', { skip: !chromium && 'Playwright not installed' }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e: Error) => errors.push(String(e)));
+    await page.setContent(html());
+    const show = async (m: unknown) => {
+      await page.evaluate((x: unknown) => window.postMessage({ kind: 'model', model: x }, '*'), m);
+      await page.waitForTimeout(50);
+    };
+
+    await show(model());
+    assert.equal((await page.textContent('.position'))?.replace(/\s+/g, ' ').trim(), 'Part 2 of 3 · Book building ▾ · Step 3 / 5');
+    assert.equal((await page.textContent('.part-banner'))?.replace(/\s+/g, ' ').trim(), 'Part 2Book building');
+    assert.equal(await page.locator('.pip.part-start').count(), 2);
+    assert.equal(await page.locator('.outline').count(), 0);
+    await page.click('button.part-name');
+    assert.deepEqual(await page.locator('.outline-part-name').allTextContents(), ['Basics', 'Book building', 'Release']);
+    await page.evaluate(() => ((window as any).sent = []));
+    await page.click('.outline-step button:text-is("Ship")');
+    assert.deepEqual(await page.evaluate(() => (window as any).sent), [{ kind: 'nav', target: 4 }]);
+
+    // Not the first step of its part → no banner; no parts → plain header.
+    await show(model({ parts: parts(1, false) }));
+    assert.equal(await page.locator('.part-banner').count(), 0);
+    await show(model({ parts: undefined }));
+    assert.equal((await page.textContent('.position'))?.trim(), 'Step 3 / 5');
+
+    // Hop-by-hop trace: nav says "Next hop" until the last hop; spotlight toggle posts.
+    await show(model({ parts: undefined, traceNav: { hasNext: true, hasPrev: true, hop: 2, count: 4 } }));
+    assert.deepEqual(await page.locator('nav button').allTextContents(), ['‹ Prev hop', '🔊 Play', '◉ Spotlight', 'Next hop ›']);
+    await page.evaluate(() => ((window as any).sent = []));
+    await page.click('nav button:text-is("◉ Spotlight")');
+    assert.deepEqual(await page.evaluate(() => (window as any).sent), [{ kind: 'toggleSpotlight' }]);
+    await show(model({ parts: undefined, spotlightOff: true, traceNav: { hasNext: false, hasPrev: true, hop: 4, count: 4 } }));
+    assert.deepEqual(await page.locator('nav button').allTextContents(), ['‹ Prev hop', '🔊 Play', '◯ Spotlight', 'Next ›']);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});

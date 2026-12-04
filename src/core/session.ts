@@ -731,6 +731,7 @@ export class Session {
         index: i,
         id: s.id,
         title: s.title,
+        part: s.part ?? (s.detour ? this.wt!.steps.find((x) => x.id === s.detour!.from)?.part : undefined),
         detour: s.detour?.id,
         ephemeral: s.ephemeral || undefined,
         complete: this.isStepComplete(s),

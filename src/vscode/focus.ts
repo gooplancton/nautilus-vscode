@@ -26,6 +26,12 @@ export class NarrationFocus implements vscode.Disposable {
     borderRadius: '2px',
   });
   private current?: { uri: string; ranges: vscode.Range[]; kind: 'lines' | 'words' };
+  private enabled = true;
+
+  setEnabled(on: boolean): void {
+    this.enabled = on;
+    this.apply(false);
+  }
   private readonly sub = vscode.window.onDidChangeVisibleTextEditors(() => this.apply(false));
 
   show(uri: vscode.Uri, ranges: vscode.Range[], kind: 'lines' | 'words'): void {
@@ -42,7 +48,7 @@ export class NarrationFocus implements vscode.Disposable {
 
   private apply(reveal: boolean): void {
     for (const editor of vscode.window.visibleTextEditors) {
-      const mine = this.current && editor.document.uri.toString() === this.current.uri ? this.current : undefined;
+      const mine = this.enabled && this.current && editor.document.uri.toString() === this.current.uri ? this.current : undefined;
       const ranges = (mine?.ranges ?? []).map((r) => editor.document.validateRange(r));
       editor.setDecorations(this.lineType, mine?.kind === 'lines' ? ranges : []);
       editor.setDecorations(this.wordType, mine?.kind === 'words' ? ranges : []);

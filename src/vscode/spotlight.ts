@@ -27,6 +27,17 @@ export class Spotlight implements vscode.Disposable {
   /** One dim type per opacity value (opacity is fixed at type creation). */
   private readonly dimTypes = new Map<number, vscode.TextEditorDecorationType>();
   private files = new Map<string, FileDecorations>();
+  /** Temporarily off (to look around): decorations are kept but not drawn. */
+  private enabled = true;
+
+  get isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  setEnabled(on: boolean): void {
+    this.enabled = on;
+    this.applyAll();
+  }
   private readonly subs: vscode.Disposable[] = [];
 
   constructor() {
@@ -104,7 +115,7 @@ export class Spotlight implements vscode.Disposable {
   private applyAll(): void {
     for (const editor of vscode.window.visibleTextEditors) {
       const doc = editor.document;
-      const f = this.files.get(doc.uri.toString());
+      const f = this.enabled ? this.files.get(doc.uri.toString()) : undefined;
       const fit = (r: vscode.Range) => doc.validateRange(r);
       if (f?.dimRanges.length) {
         this.dimType(f.dimOpacity); // make sure the type exists

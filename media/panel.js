@@ -37,7 +37,11 @@
 
   const md = (html, cls = 'md') => h('div', { class: cls, html });
 
+  let lastModel = null;
+  const rerender = () => lastModel && render(lastModel);
+
   function render(m) {
+    lastModel = m;
     const stepKey = m.loaded ? `${m.title}#${m.step?.id}` : '';
     const scroll = window.scrollY;
     app.replaceChildren(m.loaded ? walkthroughView(m) : emptyView(m));
@@ -133,13 +137,24 @@
         { class: 'progress', title: `Step ${m.mainIndex + 1} of ${m.count}` },
         m.steps.map((s) =>
           h('button', {
-            class: `pip ${s.index === m.index ? 'current' : ''} ${s.complete ? 'done' : ''} ${s.detour ? 'detour' : ''} ${s.ephemeral ? 'live' : ''} ${s.status ? `st-${s.status}` : ''}`,
+            class: `pip ${s.partStart ? 'part-start' : ''} ${s.index === m.index ? 'current' : ''} ${s.complete ? 'done' : ''} ${s.detour ? 'detour' : ''} ${s.ephemeral ? 'live' : ''} ${s.status ? `st-${s.status}` : ''}`,
             title: s.title,
             onclick: () => post({ kind: 'nav', target: s.index }),
           }),
         ),
       ),
-      h('div', { class: 'row meta' }, h('span', {}, d ? `Step ${m.mainIndex + 1} / ${m.count} · detour ${d.position}/${d.count}` : `Step ${m.mainIndex + 1} / ${m.count}`), agentBadge(m)),
+      h(
+        'div',
+        { class: 'row meta' },
+        h(
+          'span',
+          { class: 'position' },
+          m.parts ? partLabel(m.parts) : null,
+          d ? `Step ${m.mainIndex + 1} / ${m.count} · detour ${d.position}/${d.count}` : `Step ${m.mainIndex + 1} / ${m.count}`,
+        ),
+        agentBadge(m),
+      ),
+      m.parts && outlineOpen ? outlineView(m) : null,
     );
 
     if (!step) {
@@ -148,18 +163,33 @@
 
     const blocks = step.blocks.map((b) => blockView(b, step, m));
     const backLabel = d?.returnTitle ? `↩ Back to “${d.returnTitle}”` : '↩ Back to the main path';
-    const nextLabel = d
-      ? d.position === d.count ? 'Done ↩' : m.stepComplete ? 'Next ›' : 'Skip ›'
-      : m.isLast ? 'Finish ✓' : m.stepComplete ? 'Next ›' : 'Skip ›';
+    const tn = m.traceNav;
+    const nextLabel = tn?.hasNext
+      ? 'Next hop ›'
+      : d
+        ? d.position === d.count ? 'Done ↩' : m.stepComplete ? 'Next ›' : 'Skip ›'
+        : m.isLast ? 'Finish ✓' : m.stepComplete ? 'Next ›' : 'Skip ›';
     const nav = h(
       'nav',
       {},
-      h('button', { class: 'secondary', disabled: !d && m.isFirst, onclick: () => post({ kind: 'nav', target: 'prev' }) }, '‹ Back'),
+      h('button', { class: 'secondary', disabled: !d && m.isFirst && !tn?.hasPrev, onclick: () => post({ kind: 'nav', target: 'prev' }) }, tn?.hasPrev ? '‹ Prev hop' : '‹ Back'),
       m.hasNarration
         ? h(
             'button',
             { class: 'secondary', title: m.speaking ? 'Stop narration' : `Replay narration (${m.tts})`, onclick: () => post({ kind: m.speaking ? 'stopSpeaking' : 'speak' }) },
             m.speaking ? '■ Stop' : '🔊 Play',
+          )
+        : null,
+      m.hasSpotlight
+        ? h(
+            'button',
+            {
+              class: `secondary toggle ${m.spotlightOff ? 'off' : 'on'}`,
+              title: m.spotlightOff ? 'Spotlight is off: turn it back on (Ctrl/Cmd+Alt+L)' : 'Turn the spotlight off to look around the surrounding code (Ctrl/Cmd+Alt+L)',
+              'aria-pressed': m.spotlightOff ? 'false' : 'true',
+              onclick: () => post({ kind: 'toggleSpotlight' }),
+            },
+            m.spotlightOff ? '◯ Spotlight' : '◉ Spotlight',
           )
         : null,
       h(
@@ -178,6 +208,7 @@
       header,
       noticesView(m),
       d ? detourBanner(d, backLabel) : null,
+      m.parts?.isPartStart ? partBanner(m.parts) : null,
       h('h2', { class: `step-title ${d ? 'in-detour' : ''}` }, step.title),
       m.mainIndex === 0 && !d && m.description ? md(m.description, 'md description') : null,
       blocks,
@@ -312,6 +343,54 @@
     return out;
   }
 
+  // --------------------------------------------------------------- parts
+
+  let outlineOpen = false;
+
+  function partLabel(p) {
+    const cur = p.parts[p.current];
+    return h(
+      'span',
+      { class: 'part-label' },
+      `Part ${p.current + 1} of ${p.count}`,
+      cur?.name ? ' · ' : '',
+      cur?.name
+        ? h('button', { class: 'link-btn part-name', title: 'Show all parts', 'aria-expanded': String(outlineOpen), onclick: () => { outlineOpen = !outlineOpen; rerender(); } }, `${cur.name} ${outlineOpen ? '▴' : '▾'}`)
+        : h('button', { class: 'link-btn part-name', title: 'Show all parts', onclick: () => { outlineOpen = !outlineOpen; rerender(); } }, outlineOpen ? '▴' : '▾'),
+      ' · ',
+    );
+  }
+
+  function partBanner(p) {
+    const cur = p.parts[p.current];
+    return h('div', { class: 'part-banner' }, h('span', { class: 'part-num' }, `Part ${p.current + 1}`), cur?.name ? h('span', {}, cur.name) : null);
+  }
+
+  function outlineView(m) {
+    return h(
+      'ol',
+      { class: 'outline' },
+      m.parts.parts.map((p) =>
+        h(
+          'li',
+          { class: `outline-part ${p.current ? 'current' : ''}` },
+          h('div', { class: 'outline-part-name' }, p.name ?? `Part ${p.index + 1}`),
+          h(
+            'ol',
+            {},
+            p.steps.map((st) =>
+              h(
+                'li',
+                { class: `outline-step ${st.current ? 'current' : ''} ${st.complete ? 'done' : ''}` },
+                h('button', { class: 'link-btn', onclick: () => { outlineOpen = false; post({ kind: 'nav', target: st.index }); } }, st.title),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   // ------------------------------------------------------------ diagrams
 
   const SCRIPT_NONCE = /** @type {HTMLScriptElement} */ (document.currentScript)?.nonce ?? '';
@@ -393,7 +472,15 @@
     return h(
       'section',
       { class: 'block trace' },
-      h('div', { class: 'row' }, h('div', { class: 'block-label' }, b.title ? `Trace · ${b.title}` : 'Trace'), h('button', { class: 'secondary', onclick: () => post({ kind: 'playTrace', block: b.index }) }, '▶ Play trace')),
+      h('div', { class: 'block-label' }, b.title ? `Trace · ${b.title}` : 'Trace'),
+      h(
+        'div',
+        { class: 'trace-controls' },
+        h('button', { class: 'secondary', disabled: b.current === 0, title: 'Previous hop', onclick: () => post({ kind: 'prevHop', block: b.index }) }, '‹'),
+        h('span', { class: 'hop-count' }, `Hop ${b.current + 1} / ${b.hops.length}`),
+        h('button', { disabled: b.current >= b.hops.length - 1, onclick: () => post({ kind: 'nextHop', block: b.index }) }, 'Next hop ›'),
+        h('button', { class: 'secondary', title: 'Play every hop in one go', onclick: () => post({ kind: 'playTrace', block: b.index }) }, '▶ Play all'),
+      ),
       h(
         'ol',
         { class: 'hops' },

@@ -21,6 +21,7 @@ import { Spotlight } from './vscode/spotlight';
 import { EngineStatus } from './tts/kokoro';
 import { NarrationPlan, Segment, captionIdentifiers, narrationPlan, traceSegments } from './core/speech';
 import { NarrationFocus, findWords } from './vscode/focus';
+import { partsView } from './core/parts';
 import { ResolvedRange } from './task/checkpoints';
 import { runKokoroSetup } from './vscode/kokoroSetup';
 import { SubtitlesView } from './vscode/subtitles';
@@ -69,6 +70,8 @@ class Controller implements vscode.Disposable, McpHost {
   private readonly subtitles = new SubtitlesView();
   private readonly changeDecorations = new ChangeDecorations();
   private readonly narrationFocus = new NarrationFocus();
+  /** The learner switched the spotlight off for this step. */
+  private spotlightOff = false;
   /** Resolved `at` of narration lines of the current step, by "block/line". */
   private lineFocus = new Map<string, ResolvedLocation>();
   private checkpoints?: GitCheckpoints;
@@ -382,6 +385,12 @@ class Controller implements vscode.Disposable, McpHost {
     this.locs.clear();
     this.lineFocus.clear();
     this.narrationFocus.clear();
+    if (this.spotlightOff) {
+      // Back on for every new step.
+      this.spotlightOff = false;
+      this.spotlight.setEnabled(true);
+      this.narrationFocus.setEnabled(true);
+    }
     this.traces.clear();
     this.diffs.clear();
     clearInterval(this.traceTimer);
@@ -490,17 +499,26 @@ class Controller implements vscode.Disposable, McpHost {
   }
 
   /** Every sentence of a step's narration, with where it is displayed. */
-  private narrationOf(step: { blocks: Block[] }, blockIndex?: number) {
+  /**
+   * Narration segments of a step. Traces are hop by hop: by default only the
+   * current hop is narrated (the learner advances with Next hop); `allHops`
+   * (Play all, prefetch, or a trace with autoplay) narrates every hop.
+   */
+  private narrationOf(step: { blocks: Block[] }, sel: number | { block?: number; hop?: number; allHops?: boolean } = {}) {
+    const { block: only, hop, allHops } = typeof sel === 'number' ? { block: sel, hop: undefined, allHops: false } : sel;
     return step.blocks.flatMap((b, block) => {
-      if (blockIndex !== undefined && block !== blockIndex) {
+      if (only !== undefined && block !== only) {
         return [];
       }
       if (b.type === 'narrate') {
-        return this.planOf(b).segments.map((seg, local) => ({ ...seg, block, local, hop: undefined as number | undefined }));
+        return hop === undefined ? this.planOf(b).segments.map((seg, local) => ({ ...seg, block, local, hop: undefined as number | undefined })) : [];
       }
       if (b.type === 'trace') {
-        // Each hop is narrated while the spotlight is on it.
-        return traceSegments(b.hops).map((seg, local) => ({ ...seg, block, local, hop: local as number | undefined }));
+        const segs = traceSegments(b.hops).map((seg, local) => ({ ...seg, block, local, hop: local as number | undefined }));
+        if (hop !== undefined) {
+          return segs.filter((x) => x.hop === hop);
+        }
+        return allHops || b.autoplay ? segs : segs.filter((x) => x.hop === (this.traces.get(block)?.current ?? 0));
       }
       return [];
     });
@@ -530,7 +548,7 @@ class Controller implements vscode.Disposable, McpHost {
       upcoming.push(...wt.steps);
     }
     for (const st of upcoming) {
-      const sentences = st ? this.narrationOf(st).map((x) => x.speech) : [];
+      const sentences = st ? this.narrationOf(st, { allHops: true }).map((x) => x.speech) : [];
       if (sentences.length) {
         tts.prefetch(sentences);
       }
@@ -593,12 +611,12 @@ class Controller implements vscode.Disposable, McpHost {
     }
   }
 
-  private async speak(blockIndex?: number): Promise<void> {
+  private async speak(sel?: number | { block?: number; hop?: number; allHops?: boolean }): Promise<void> {
     const step = this.session.currentStep;
     if (!step) {
       return;
     }
-    const segs = this.narrationOf(step, blockIndex);
+    const segs = this.narrationOf(step, sel);
     if (!segs.length) {
       return;
     }
@@ -746,7 +764,7 @@ class Controller implements vscode.Disposable, McpHost {
       return;
     }
     if (this.tts.name !== 'off') {
-      void this.speak(block);
+      void this.speak({ block, allHops: true });
       return;
     }
     let hop = 0;
@@ -758,6 +776,42 @@ class Controller implements vscode.Disposable, McpHost {
       }
       void this.showHop(block, hop);
     }, 2500);
+  }
+
+  /** Go to a trace hop on the learner's request: spotlight it and narrate just that hop. */
+  private async goHop(block: number, hop: number): Promise<void> {
+    const t = this.traces.get(block);
+    if (!t) {
+      return;
+    }
+    const target = Math.max(0, Math.min(t.hops.length - 1, hop));
+    clearInterval(this.traceTimer);
+    this.tts.stop();
+    await this.showHop(block, target);
+    this.render();
+    if (vscode.workspace.getConfiguration('nautilus.tts').get('autoplay', true)) {
+      void this.speak({ block, hop: target });
+    }
+  }
+
+  /** The step's hop-by-hop trace (if any): Next/Back move through its hops before leaving the step. */
+  private manualTrace(): { block: number; current: number; count: number } | undefined {
+    const step = this.session.currentStep;
+    for (const [block, t] of this.traces) {
+      const b = step?.blocks[block];
+      if (b?.type === 'trace' && !b.autoplay) {
+        return { block, current: t.current, count: t.hops.length };
+      }
+    }
+    return undefined;
+  }
+
+  /** Spotlight + reading cursor off/on for the current step (to look around the surrounding code). */
+  private toggleSpotlight(): void {
+    this.spotlightOff = !this.spotlightOff;
+    this.spotlight.setEnabled(!this.spotlightOff);
+    this.narrationFocus.setEnabled(!this.spotlightOff);
+    this.render();
   }
 
   /** Resolve a diff block (git range → files, previews), and open the first file. */
@@ -836,6 +890,7 @@ class Controller implements vscode.Disposable, McpHost {
     }
     const r = (text: string | undefined) => (text ? this.md.render(text) : undefined);
     const ri = (text: string) => this.md.renderInline(text);
+    const partsModel = partsView(wt.steps, s.index, (i) => s.isStepComplete(wt.steps[i]));
     this.panel.render({
       ...base,
       loaded: true,
@@ -843,7 +898,15 @@ class Controller implements vscode.Disposable, McpHost {
       description: r(wt.description),
       file: s.filePath,
       ...this.positionModel(),
+      parts: partsModel,
+      spotlightOff: this.spotlightOff,
+      hasSpotlight: !!step?.blocks.some((b) => b.type === 'spotlight' || b.type === 'highlight' || b.type === 'trace'),
+      traceNav: (() => {
+        const tr = this.manualTrace();
+        return tr && { hasNext: tr.current < tr.count - 1, hasPrev: tr.current > 0, hop: tr.current + 1, count: tr.count };
+      })(),
       steps: wt.steps.map((st, i) => ({
+        partStart: partsModel?.boundaries.includes(i),
         index: i,
         title: st.detour ? `↪ ${st.detour.title}: ${st.title}` : st.title,
         complete: s.isStepComplete(st),
@@ -1108,7 +1171,16 @@ class Controller implements vscode.Disposable, McpHost {
       case 'ready':
         this.render();
         return;
-      case 'nav':
+      case 'nav': {
+        // A hop-by-hop trace: Next/Back walk its hops first.
+        const tr = this.manualTrace();
+        if (tr && m.target === 'next' && tr.current < tr.count - 1) {
+          return this.goHop(tr.block, tr.current + 1);
+        }
+        if (tr && m.target === 'prev' && tr.current > 0) {
+          return this.goHop(tr.block, tr.current - 1);
+        }
+      }
         if (s.walkthrough?.steps.length) {
           const finishing = m.target === 'next' && this.positionModel().isLast;
           s.goto(m.target, 'user');
@@ -1278,9 +1350,13 @@ class Controller implements vscode.Disposable, McpHost {
         return;
       }
       case 'hop':
-        clearInterval(this.traceTimer);
-        this.tts.stop();
-        await this.showHop(m.block, m.hop);
+        return this.goHop(m.block, m.hop);
+      case 'nextHop':
+        return this.goHop(m.block, (this.traces.get(m.block)?.current ?? 0) + 1);
+      case 'prevHop':
+        return this.goHop(m.block, (this.traces.get(m.block)?.current ?? 0) - 1);
+      case 'toggleSpotlight':
+        this.toggleSpotlight();
         return;
       case 'playTrace':
         this.animateTrace(m.block);
@@ -1373,6 +1449,7 @@ class Controller implements vscode.Disposable, McpHost {
     reg('nautilus.prev', () => this.session.walkthrough && this.onPanelMessage({ kind: 'nav', target: 'prev' }));
     reg('nautilus.close', () => this.onPanelMessage({ kind: 'close' }));
     reg('nautilus.replayNarration', () => this.speak());
+    reg('nautilus.toggleSpotlight', () => this.session.walkthrough && this.toggleSpotlight());
     reg('nautilus.stopNarration', () => this.stopSpeaking());
     reg('nautilus.askAboutSelection', async () => {
       const e = vscode.window.activeTextEditor;

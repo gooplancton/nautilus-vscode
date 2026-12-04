@@ -42,7 +42,11 @@ The learner is a capable engineer who is new to this codebase, which is large an
 }
 ```
 
-Each step has a stable kebab-case `id`, a short `title`, and `blocks`. Steps with a `detour` field (`{ id, title, from }`) are optional side trips that branch off the main-path step `from`. Main-path navigation skips them. You can author them directly for tangents worth offering but not forcing; usually `add_detour` creates them. The blocks of a step run together: the spotlight opens, narration plays, and the quiz shows below it.
+Each step has a stable kebab-case `id`, a short `title`, an optional `part`, and `blocks`. Steps with a `detour` field (`{ id, title, from }`) are optional side trips that branch off the main-path step `from`. Main-path navigation skips them. You can author them directly for tangents worth offering but not forcing; usually `add_detour` creates them. The blocks of a step run together: the spotlight opens, narration plays, and the quiz shows below it.
+
+### Parts
+
+Group the walkthrough into **parts** (chapters) by setting `part` on **every main-path step**: `"part": "Book building"`. A part is a run of consecutive steps with the same value; there are no ids and no separate list. Give each part at least two steps, and order parts the way understanding builds up (e.g. *Orientation* → *The request path* → *Persistence* → *Hands-on*). Detour steps don't need `part`: they belong to the part of the step they branch from. The panel shows "Part 2 of 4 · Book building", a banner on each part's first step, and an outline of all parts. For a short walkthrough (fewer than ~8 steps), skip parts. Older versions of the extension ignore `part`, and spoken bridges between parts ("Now that we know how books are built, let's see how they ship") still help either way.
 
 ### Locations
 
@@ -65,7 +69,7 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
 | `exercise` | `prompt`, `files?`, `hints?[]`, `solution?`, `rubric?`, `grading` (`agent`/`self`) | The learner edits real code and submits. You get the diff and review it. |
 | `command` | `label`, `command`, `cwd?` | A button that runs a shell command in a terminal (tests, a script, a curl). Only runs on click. |
 | `diagram` | `mermaid`, `caption?`, `links?: { nodeId: location }` | Architecture / flow overview (Mermaid). Linked nodes are clickable and spotlight their code. Narration lines with `nodes: ["svc"]` emphasize those nodes while spoken. |
-| `trace` | `title?`, `hops: [{ at, say?, show? }]` | Animated tour through a call chain: the spotlight hops from call to call, in sync with each hop's narration. Build it with `explore_calls`. |
+| `trace` | `title?`, `hops: [{ at, say?, show? }]`, `autoplay?` | Tour through a call chain. The learner steps through it with **Next hop**: each hop is spotlighted and its narration played. `autoplay: true` plays all hops in one go instead (rarely what you want). Build it with `explore_calls`. |
 | `diff` | `range`, `files?`, `open?`, `note?` | Walk through a commit or PR: commits, changed files with hunk previews, opens the VS Code diff editor. `range`: `"abc123"`, `"A..B"`, `"main...feature"` (PR-style), or `"worktree"`. |
 
 ### Diagrams, traces and diffs

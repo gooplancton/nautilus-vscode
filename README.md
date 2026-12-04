@@ -16,7 +16,7 @@ It's built for onboarding onto large, fast-moving (often AI-generated) codebases
 | `exercise` | You edit real code and submit; the extension diffs your changes against a snapshot and the agent reviews them. Progressive hints, hidden rubric, revealable solution. |
 | `command` | A button that runs a shell command in a terminal (tests, scripts). Only runs on click. |
 | `diagram` | A **Mermaid** diagram (flowchart, sequence, class…) for architecture overviews. Linked nodes are clickable and spotlight their code; narration lines can name `nodes` to emphasize while spoken. |
-| `trace` | An **animated tour through a call chain**: the spotlight hops from call to call, in sync with each hop's narration (or on a timer without a voice). Agents build it from real calls via `explore_calls` (the language server's call hierarchy). |
+| `trace` | A **tour through a call chain, hop by hop**. The step opens on the first hop; **Next hop ›** (also the main Next button and `Ctrl/Cmd+Alt+]`) spotlights the next call and narrates it. **▶ Play all** runs through every hop in one go. Agents build it from real calls via `explore_calls` (the language server's call hierarchy). |
 | `diff` | **Walk through a commit or PR** (`"abc123"`, `"A..B"`, `"main...feature"`, `"worktree"`): commits, changed files with hunk previews, opens the VS Code diff editor. |
 
 A step is `{ id, title, blocks: [...] }`; the blocks of a step run together. Code locations are `{ path, symbol?, match?, endMatch?, lines? }` and resolve in that order (**symbol** via the language server → literal **match** → **lines**), so walkthroughs survive code moving around. If an anchor drifts, the panel says so.
@@ -70,6 +70,10 @@ How it runs:
 - **What's said and what's shown are written separately.** The agent writes each narration sentence twice: `say` for the voice (acronyms spelled with hyphens, "A-P-I"; identifiers as words, "the Order Service A-P-I"; no symbols) and `show` for the subtitle (`` The `OrderServiceAPI` … ``). The SKILL.md teaches these rules. Hyphenated capitals are used because Kokoro's text front-end (misaki) reads them as letter names, while "API" may be read as a word and "A P I" risks a lone "A" being read as "a". **Nautilus: Try Pronunciation…** lets you hear any text in the current voice.
 - For the simple `text` form, identifiers in backticks are converted automatically (`` `OrderServiceAPI` `` → "Order Service A-P-I", `` `src/api/checkout.ts` `` → "checkout dot ts"), with JSON, REST, CRUD, YAML and similar kept as words.
 - If Kokoro fails, that narration falls back to the OS voice with a one-time warning, so narration is never silent.
+
+**Looking around.** The **◉ Spotlight** button next to Play (or `Ctrl/Cmd+Alt+L`) switches the dimming and the moving highlight off for the current step, so you can read the surrounding code. Press it again to switch them back on. They come back on by themselves at the next step.
+
+**Parts.** Long walkthroughs can be grouped into parts (chapters) with `"part": "…"` on their steps. The header then reads *Part 2 of 4 · Book building · Step 3 / 12*: click the part name for an outline of all parts and steps. The first step of each part gets a small banner, and the progress bar gaps between parts.
 
 **Following along in the code.** Inside the spotlight, a second highlight moves with the narration, line by line, so you can see which part of the code is being explained. A narration line can name its spot (`"at": { "match": "return withRetry(" }`, searched inside the spotlight first). Otherwise, identifiers from the subtitle (`` `charge()` ``) are found in the spotlighted code and marked while the line is spoken. Traces do the same within the current hop. Setting: `nautilus.narration.followCode` (`auto` / `authored` / `off`).
 
@@ -172,7 +176,7 @@ Over plain MCP the server can't push, so learner actions are queued for `wait_fo
 
 ## Commands & keys
 
-**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Show Subtitles**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Diagnose opencode Connection**, **Set opencode Server Password**, **Copy MCP Config**, **Install Agent Skills**, **Restart MCP Server**, **Show Log**.
+**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Toggle Spotlight** (`Ctrl/Cmd+Alt+L`), **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Show Subtitles**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Diagnose opencode Connection**, **Set opencode Server Password**, **Copy MCP Config**, **Install Agent Skills**, **Restart MCP Server**, **Show Log**.
 
 ## Architecture
 

@@ -347,3 +347,27 @@ pre.hunks { margin: 0; padding: 4px 0; border-radius: 0; max-height: 320px; over
 .d-add { background: var(--vscode-diffEditor-insertedLineBackground, rgba(155, 185, 85, 0.2)); }
 .d-del { background: var(--vscode-diffEditor-removedLineBackground, rgba(255, 0, 0, 0.2)); }
 .d-hunk { color: var(--vscode-descriptionForeground); background: var(--vscode-editorWidget-background, #252526); }
+
+/* ---- parts ---- */
+.pip.part-start { margin-left: 7px; }
+.position { display: inline; }
+.part-label { white-space: nowrap; }
+button.part-name { color: var(--vscode-foreground) !important; font-size: inherit; font-weight: 600; }
+.part-banner {
+  display: flex; gap: 8px; align-items: baseline; margin: 14px 0 -4px;
+  font-size: 0.82em; text-transform: uppercase; letter-spacing: 0.07em; color: var(--vscode-descriptionForeground);
+}
+.part-banner .part-num { color: var(--vscode-focusBorder); font-weight: 700; }
+.outline { margin: 6px 0 4px; padding: 8px 10px 8px 26px; border-radius: 4px; background: var(--vscode-editorWidget-background, #252526); font-size: 0.92em; }
+.outline-part { margin: 2px 0 6px; }
+.outline-part-name { font-weight: 600; }
+.outline-part.current > .outline-part-name { color: var(--vscode-focusBorder); }
+.outline ol { padding-left: 18px; margin: 2px 0; }
+.outline-step.done button { color: var(--vscode-descriptionForeground) !important; }
+.outline-step.current button { color: var(--vscode-foreground) !important; font-weight: 600; }
+
+/* ---- trace controls / spotlight toggle ---- */
+.trace-controls { display: flex; align-items: center; gap: 6px; margin: 4px 0 2px; flex-wrap: wrap; }
+.hop-count { font-size: 0.9em; color: var(--vscode-descriptionForeground); min-width: 5.5em; text-align: center; }
+nav { flex-wrap: wrap; }
+button.toggle.off { opacity: 0.75; }

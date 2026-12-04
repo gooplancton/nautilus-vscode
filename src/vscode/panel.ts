@@ -34,6 +34,9 @@ export type PanelMessage =
   | { kind: 'openDiff'; stepId: string; path: string }
   | { kind: 'copyPr' }
   | { kind: 'hop'; block: number; hop: number }
+  | { kind: 'nextHop'; block: number }
+  | { kind: 'prevHop'; block: number }
+  | { kind: 'toggleSpotlight' }
   | { kind: 'playTrace'; block: number }
   | { kind: 'diagramNode'; block: number; node: string }
   | { kind: 'openRangeDiff'; block: number; path: string }

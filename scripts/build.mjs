@@ -10,7 +10,7 @@ const common = {
   format: 'cjs',
   target: 'node20',
   // vscode is provided by the host; ws' native add-ons are optional.
-  external: ['vscode', 'bufferutil', 'utf-8-validate'],
+  external: ['vscode', 'bufferutil', 'utf-8-validate', 'playwright'],
   sourcemap: true,
   logLevel: tests ? 'warning' : 'info',
 };
