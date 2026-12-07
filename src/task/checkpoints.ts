@@ -16,6 +16,7 @@ import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { LINE_LOG_FORMAT, LineRevision, mapRange, parseLineLog } from '../core/linehistory';
 
 export interface FileChange {
   /** Path relative to the workspace root. */
@@ -214,6 +215,49 @@ export class GitCheckpoints {
     await this.init();
     const repoPath = path.relative(this.top!, path.join(this.root, workspacePath)).split(path.sep).join('/');
     return this.showBuffer(commit, repoPath).then((b) => b.toString('utf8'), () => '');
+  }
+
+  /**
+   * Every commit that changed lines a..b of a workspace-relative file (as of
+   * HEAD), oldest first, with the snippet's range in each version. Paths in
+   * the result are workspace-relative.
+   */
+  async lineHistory(workspacePath: string, [a, b]: [number, number], max = 50): Promise<LineRevision[]> {
+    await this.init();
+    const repoPath = path.relative(this.top!, path.join(this.root, workspacePath)).split(path.sep).join('/');
+    if (repoPath.startsWith('..')) {
+      throw new Error(`${workspacePath} is outside the repository.`);
+    }
+    // The lines are the working tree's; git log -L counts HEAD's. Map across uncommitted edits.
+    const local = await this.git(['diff', '--no-color', '-U0', 'HEAD', '--', `:(top,literal)${repoPath}`]).catch(() => '');
+    if (local.trim()) {
+      const m = mapRange(local, 'new', [a, b]);
+      if (!m.range) {
+        throw new Error('these lines are not committed yet, so they have no history');
+      }
+      [a, b] = m.range;
+    }
+    const out = await this.git(['log', '--no-color', `--format=${LINE_LOG_FORMAT}`, '-n', String(max), `-L${a},${b}:${repoPath}`, 'HEAD'], { cwd: this.top });
+    return parseLineLog(out)
+      .map((r) => ({ ...r, path: this.toWorkspace(r.path), oldPath: r.oldPath && this.toWorkspace(r.oldPath) }))
+      .reverse();
+  }
+
+  /** Full commit messages, by sha. */
+  async messages(shas: string[]): Promise<Map<string, string>> {
+    await this.init();
+    const out = new Map<string, string>();
+    if (!shas.length) {
+      return out;
+    }
+    const log = await this.git(['log', '--no-walk=unsorted', '--format=%H%x1f%B%x1e', ...shas]);
+    for (const rec of log.split('\x1e')) {
+      const [sha, body] = rec.replace(/^\s+/, '').split('\x1f');
+      if (sha && body !== undefined) {
+        out.set(sha, body.trim());
+      }
+    }
+    return out;
   }
 
   // ------------------------------------------------ pinned commits

@@ -39,6 +39,7 @@ export type PanelMessage =
   | { kind: 'prevHop'; block: number }
   | { kind: 'toggleSpotlight' }
   | { kind: 'playTrace'; block: number }
+  | { kind: 'diffFocus'; block: number; focus: number }
   | { kind: 'diagramNode'; block: number; node: string }
   | { kind: 'openRangeDiff'; block: number; path: string }
   | { kind: 'checkoutPin' }

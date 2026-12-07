@@ -49,6 +49,10 @@ export type Location = z.infer<typeof LocationSchema>;
 /** A spot inside the spotlighted code: like a location, but the path defaults to the spotlighted file. */
 export const FocusSchema = LocationSchema.extend({
   path: z.string().optional().describe('Defaults to the file of the step\'s spotlight.'),
+  side: z
+    .enum(['old', 'new'])
+    .optional()
+    .describe('In a diff step: which side of the diff the line numbers / text refer to. Defaults to the side of the diff\'s first focus.'),
 }).describe('Where the narration is pointing right now. `match` is searched inside the spotlighted section first, so a short distinctive snippet is enough.');
 
 export type Focus = z.infer<typeof FocusSchema>;
@@ -204,6 +208,14 @@ export const DiagramBlockSchema = z
   })
   .describe('Architecture / flow diagram (Mermaid). Narration lines can emphasize nodes via `nodes`.');
 
+export const DiffFocusSchema = LocationSchema.extend({
+  side: z
+    .enum(['old', 'new'])
+    .optional()
+    .describe('Which side `lines` / `match` refer to: "new" (default, the code after the change) or "old" (before it: use this for deleted or rewritten code).'),
+  note: z.string().optional().describe('Inline annotation on the focused code.'),
+}).describe('A part of a diff: a file, and a range on one side. The matching range on the other side is lit too.');
+
 export const DiffBlockSchema = z
   .object({
     type: z.literal('diff'),
@@ -211,10 +223,38 @@ export const DiffBlockSchema = z
       .string()
       .describe('What to show: a commit ("abc123", "HEAD"), a range ("A..B"), a PR-style range ("main...feature": changes on feature since it branched), or "worktree" (uncommitted changes).'),
     files: z.array(z.string()).optional().describe('Only these files (workspace-relative). Default: all files in the range.'),
+    focus: z
+      .union([DiffFocusSchema, z.array(DiffFocusSchema).min(1)])
+      .optional()
+      .describe('The part(s) of the change this step is about. The diff editor opens on the first one, scrolled to it, with everything else dimmed on both sides.'),
     open: z.boolean().optional().describe('Open the first file in the diff editor when the step starts (default true).'),
     note: z.string().optional().describe('Short note shown above the file list (Markdown).'),
   })
-  .describe('Walk through a commit or PR: the changed files with a hunk preview, opening in the VS Code diff editor.');
+  .describe('Walk through a commit or PR: the changed files with a hunk preview, opening in the VS Code diff editor (on `focus` when given).');
+
+export const HistoryBlockSchema = z
+  .object({
+    type: z.literal('history'),
+    at: LocationSchema.describe('The snippet, as it is today. Its line history comes from `git log -L` (call `snippet_history` to see it while writing).'),
+    title: z.string().optional().describe('e.g. "How the retry budget came to be".'),
+    revisions: z
+      .array(
+        z.object({
+          commit: z
+            .string()
+            .regex(/^[0-9a-f]{7,40}$/i, 'a commit hash (7–40 hex characters)')
+            .optional()
+            .describe('A commit that changed the snippet (from `snippet_history`). Omit for the snippet as it is today (normally the last entry).'),
+          say: z.string().optional().describe('Spoken while this revision is shown (same rules as narration `say`).'),
+          show: z.string().optional().describe('Subtitle / label for this revision (Markdown). Defaults to `say`, then the commit subject.'),
+        }),
+      )
+      .min(1)
+      .optional()
+      .describe('The story, oldest first: where the snippet came from and why, each meaningful change, then today. Default: every commit that touched it, with their subjects.'),
+    autoplay: z.boolean().optional().describe('Play all revisions in one go when the step opens. Default false (revision by revision, like a trace).'),
+  })
+  .describe('The history of a snippet: revision by revision from its original purpose to today, each shown as that commit\'s diff of the snippet.');
 
 export const TraceBlockSchema = z
   .object({
@@ -264,6 +304,7 @@ export const BlockSchema = z.discriminatedUnion('type', [
   DiagramBlockSchema,
   DiffBlockSchema,
   TraceBlockSchema,
+  HistoryBlockSchema,
 ]);
 
 export type Block = z.infer<typeof BlockSchema>;
@@ -277,6 +318,8 @@ export type DecisionBlock = z.infer<typeof DecisionBlockSchema>;
 export type DiagramBlock = z.infer<typeof DiagramBlockSchema>;
 export type DiffBlock = z.infer<typeof DiffBlockSchema>;
 export type TraceBlock = z.infer<typeof TraceBlockSchema>;
+export type HistoryBlock = z.infer<typeof HistoryBlockSchema>;
+export type DiffFocus = z.infer<typeof DiffFocusSchema>;
 
 /**
  * Detours are optional side trips hanging off a main-path step: consecutive

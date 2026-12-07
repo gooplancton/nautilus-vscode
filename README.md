@@ -17,7 +17,8 @@ It's built for onboarding onto large, fast-moving (often AI-generated) codebases
 | `command` | A button that runs a shell command in a terminal (tests, scripts). Only runs on click. |
 | `diagram` | A **Mermaid** diagram (flowchart, sequence, class…) for architecture overviews. Linked nodes are clickable and spotlight their code; narration lines can name `nodes` to emphasize while spoken. |
 | `trace` | A **tour through a call chain, hop by hop**. The step opens on the first hop; **Next hop ›** (also the main Next button and `Ctrl/Cmd+Alt+]`) spotlights the next call and narrates it. **▶ Play all** runs through every hop in one go. Agents build it from real calls via `explore_calls` (the language server's call hierarchy). |
-| `diff` | **Walk through a commit or PR** (`"abc123"`, `"A..B"`, `"main...feature"`, `"worktree"`): commits, changed files with hunk previews, opens the VS Code diff editor. |
+| `diff` | **Walk through a commit or PR** (`"abc123"`, `"A..B"`, `"main...feature"`, `"worktree"`): commits, changed files with hunk previews, opens the VS Code diff editor. With `focus`, it opens scrolled to a range (on the `"new"` or `"old"` side, for deleted code) with everything else dimmed on both sides; narration `at` can point at either side. |
+| `history` | **The story of a snippet**, oldest first: revision by revision (**Next revision ›**), each shown as that commit's diff of the snippet, dimmed around it, ending with the code today. Agents read the real history with `snippet_history` (`git log -L`) and narrate why each change was made. |
 
 A step is `{ id, title, blocks: [...] }`; the blocks of a step run together. Code locations are `{ path, symbol?, match?, endMatch?, lines? }` and resolve in that order (**symbol** via the language server → literal **match** → **lines**), so walkthroughs survive code moving around. If an anchor drifts, the panel says so.
 
@@ -185,6 +186,7 @@ Walkthroughs saved without a `commit` are pinned to the current HEAD. An agent t
 | `get_authoring_guide` | JSON Schema + protocol for agents |
 | `list_walkthroughs`, `load_walkthrough`, `get_walkthrough`, `save_walkthrough` | Files (`save_walkthrough` pins the walkthrough to HEAD when it has no `commit`; `repin: true` updates it) |
 | `explore_calls` | Call hierarchy (outgoing/incoming) from the language server, as trace-ready locations |
+| `snippet_history` | Every commit that changed a snippet (`git log -L`), oldest first, with full messages and the snippet's diff, for history blocks |
 | `get_state` | Current step, progress, open questions, and what you have open/selected in the editor |
 | `goto_step` | Navigate (`index`, `id`, `next`/`prev`/`first`/`last`) |
 | `upsert_step`, `remove_step` | Edit and extend the main path live (same `id` replaces; the learner gets a notice) |

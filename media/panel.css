@@ -330,7 +330,14 @@ button.danger:hover { color: var(--vscode-errorForeground) !important; }
 .hop.speaking { outline: 1px solid var(--vscode-focusBorder); }
 .hop-loc { font-family: var(--vscode-editor-font-family); font-size: 0.82em; color: var(--vscode-textLink-foreground); }
 
+/* ---- history ---- */
+.revisions .rev-head { display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; }
+.revisions .rev-subject { flex: 1; }
+.revisions .md { margin-top: 2px; }
+
 /* ---- diffs ---- */
+.diff-focus { list-style: none; padding: 0; margin: 4px 0; }
+.diff-focus li { margin: 2px 0; }
 .commits ul { margin: 4px 0; padding-left: 18px; }
 .commits li { margin: 2px 0; }
 .diff-file { margin: 6px 0; border: 1px solid var(--vscode-editorWidget-border, #454545); border-radius: 4px; }

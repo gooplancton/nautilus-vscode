@@ -182,6 +182,14 @@
                                 "additionalItems": false,
                                 "minItems": 2,
                                 "maxItems": 2
+                              },
+                              "side": {
+                                "description": "In a diff step: which side of the diff the line numbers / text refer to. Defaults to the side of the diff's first focus.",
+                                "type": "string",
+                                "enum": [
+                                  "old",
+                                  "new"
+                                ]
                               }
                             },
                             "additionalProperties": false
@@ -725,6 +733,131 @@
                         "type": "string"
                       }
                     },
+                    "focus": {
+                      "description": "The part(s) of the change this step is about. The diff editor opens on the first one, scrolled to it, with everything else dimmed on both sides.",
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                            },
+                            "symbol": {
+                              "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                              "type": "string"
+                            },
+                            "match": {
+                              "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                              "type": "string"
+                            },
+                            "endMatch": {
+                              "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                              "type": "string"
+                            },
+                            "lines": {
+                              "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                              "type": "array",
+                              "items": [
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              ],
+                              "additionalItems": false,
+                              "minItems": 2,
+                              "maxItems": 2
+                            },
+                            "side": {
+                              "description": "Which side `lines` / `match` refer to: \"new\" (default, the code after the change) or \"old\" (before it: use this for deleted or rewritten code).",
+                              "type": "string",
+                              "enum": [
+                                "old",
+                                "new"
+                              ]
+                            },
+                            "note": {
+                              "description": "Inline annotation on the focused code.",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "path"
+                          ],
+                          "additionalProperties": false,
+                          "description": "A part of a diff: a file, and a range on one side. The matching range on the other side is lit too."
+                        },
+                        {
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                              },
+                              "symbol": {
+                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                "type": "string"
+                              },
+                              "match": {
+                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                "type": "string"
+                              },
+                              "endMatch": {
+                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                "type": "string"
+                              },
+                              "lines": {
+                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                "type": "array",
+                                "items": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                ],
+                                "additionalItems": false,
+                                "minItems": 2,
+                                "maxItems": 2
+                              },
+                              "side": {
+                                "description": "Which side `lines` / `match` refer to: \"new\" (default, the code after the change) or \"old\" (before it: use this for deleted or rewritten code).",
+                                "type": "string",
+                                "enum": [
+                                  "old",
+                                  "new"
+                                ]
+                              },
+                              "note": {
+                                "description": "Inline annotation on the focused code.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "path"
+                            ],
+                            "additionalProperties": false,
+                            "description": "A part of a diff: a file, and a range on one side. The matching range on the other side is lit too."
+                          }
+                        }
+                      ]
+                    },
                     "open": {
                       "description": "Open the first file in the diff editor when the step starts (default true).",
                       "type": "boolean"
@@ -739,7 +872,7 @@
                     "range"
                   ],
                   "additionalProperties": false,
-                  "description": "Walk through a commit or PR: the changed files with a hunk preview, opening in the VS Code diff editor."
+                  "description": "Walk through a commit or PR: the changed files with a hunk preview, opening in the VS Code diff editor (on `focus` when given)."
                 },
                 {
                   "type": "object",
@@ -831,6 +964,99 @@
                   ],
                   "additionalProperties": false,
                   "description": "Animated tour through a call chain: hop by hop, the spotlight follows the calls while each hop is narrated."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "history"
+                    },
+                    "at": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                        },
+                        "symbol": {
+                          "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                          "type": "string"
+                        },
+                        "match": {
+                          "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                          "type": "string"
+                        },
+                        "endMatch": {
+                          "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                          "type": "string"
+                        },
+                        "lines": {
+                          "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                          "type": "array",
+                          "items": [
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            }
+                          ],
+                          "additionalItems": false,
+                          "minItems": 2,
+                          "maxItems": 2
+                        }
+                      },
+                      "required": [
+                        "path"
+                      ],
+                      "additionalProperties": false,
+                      "description": "The snippet, as it is today. Its line history comes from `git log -L` (call `snippet_history` to see it while writing)."
+                    },
+                    "title": {
+                      "description": "e.g. \"How the retry budget came to be\".",
+                      "type": "string"
+                    },
+                    "revisions": {
+                      "description": "The story, oldest first: where the snippet came from and why, each meaningful change, then today. Default: every commit that touched it, with their subjects.",
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "commit": {
+                            "description": "A commit that changed the snippet (from `snippet_history`). Omit for the snippet as it is today (normally the last entry).",
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{7,40}$"
+                          },
+                          "say": {
+                            "description": "Spoken while this revision is shown (same rules as narration `say`).",
+                            "type": "string"
+                          },
+                          "show": {
+                            "description": "Subtitle / label for this revision (Markdown). Defaults to `say`, then the commit subject.",
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "autoplay": {
+                      "description": "Play all revisions in one go when the step opens. Default false (revision by revision, like a trace).",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "at"
+                  ],
+                  "additionalProperties": false,
+                  "description": "The history of a snippet: revision by revision from its original purpose to today, each shown as that commit's diff of the snippet."
                 }
               ]
             },

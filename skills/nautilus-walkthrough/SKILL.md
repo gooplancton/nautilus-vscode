@@ -77,7 +77,8 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
 | `command` | `label`, `command`, `cwd?` | A button that runs a shell command in a terminal (tests, a script, a curl). Only runs on click. |
 | `diagram` | `mermaid`, `caption?`, `links?: { nodeId: location }` | Architecture / flow overview (Mermaid). Linked nodes are clickable and spotlight their code. Narration lines with `nodes: ["svc"]` emphasize those nodes while spoken. |
 | `trace` | `title?`, `hops: [{ at, say?, show? }]`, `autoplay?` | Tour through a call chain. The learner steps through it with **Next hop**: each hop is spotlighted and its narration played. `autoplay: true` plays all hops in one go instead (rarely what you want). Build it with `explore_calls`. |
-| `diff` | `range`, `files?`, `open?`, `note?` | Walk through a commit or PR: commits, changed files with hunk previews, opens the VS Code diff editor. `range`: `"abc123"`, `"A..B"`, `"main...feature"` (PR-style), or `"worktree"`. |
+| `diff` | `range`, `files?`, `focus?`, `open?`, `note?` | Walk through a commit or PR: commits, changed files with hunk previews, opens the VS Code diff editor side by side. `range`: `"abc123"`, `"A..B"` (compare with a reference commit), `"main...feature"` (PR-style), or `"worktree"`. `focus` (one or a list of `{ path, match?/lines?, side?, note? }`): the diff opens scrolled to it, everything else dimmed on both sides. `side: "old"` points at the code *before* the change: use it for deleted or rewritten code. |
+| `history` | `at`, `title?`, `revisions?: [{ commit?, say?, show? }]`, `autoplay?` | The story of a snippet, oldest first: where it came from and why, how it changed, then today. The learner steps through it with **Next revision**: each shows that commit's diff of the snippet. A revision without `commit` is the code today (normally the last one). Build it with `snippet_history`. |
 
 ### Diagrams, traces and diffs
 
@@ -91,7 +92,27 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
   ] }
   ```
 - **Use a `trace` to follow one request or call path** across files ("what happens when someone clicks Pay"). Don't guess the chain: call **`explore_calls`** on the entry point (`direction: "outgoing"`), pick the path that matters (3–7 hops), and give each hop a `say` (spoken while it's spotlighted) and optionally a `show`. A step with a trace usually needs no separate narrate block. The learner clicks from hop to hop, so each hop's narration is heard on its own: open every hop after the first with a short link from the previous one ("From there, the call goes into the retry helper, in `retry.ts`"), and name the file whenever the hop moves to a new one.
-- **Use a `diff` to walk through a change**: a teammate's PR (`"main...their-branch"`, with the branch checked out or fetched), a commit, or uncommitted work. Split big changes over several steps with `files` (e.g. the model first, then the API, then the tests), each with narration on *why*.
+- **Use a `diff` to walk through a change**: a teammate's PR (`"main...their-branch"`, with the branch checked out or fetched), a commit, or uncommitted work. Split big changes over several steps with `files` or `focus`, each with narration on *why*. Whenever a change edits or deletes existing code in a meaningful way, give the step a `focus` on it with `"side": "old"`, and say what the old code did and why it went. In a diff step, a narration line's `at` can take `"side": "old"` or `"new"` to point at either side:
+  ```json
+  { "type": "diff", "range": "main...HEAD", "focus": { "path": "src/upload.ts", "match": "await sleep(1000)", "side": "old", "note": "the fixed sleep" } },
+  { "type": "narrate", "lines": [
+    { "say": "The old code always waited one second before retrying.", "at": { "match": "sleep(1000)", "side": "old" } },
+    { "say": "Now the wait grows with each attempt.", "show": "Now the wait grows with each attempt: `backoff(attempt)`.", "at": { "match": "backoff(attempt)", "side": "new" } }
+  ] }
+  ```
+  Use `match` or `lines` in diff focus (symbols can't be looked up in an old version of a file).
+- **Use a `history` when the *why* of some code lives in its past**: a guard whose purpose isn't obvious, a strange constant, code a PR is about to delete. Call **`snippet_history`** on the snippet: it returns every commit that changed those lines, oldest first, with full messages and the snippet's diff. Pick the revisions that tell the story (usually 2–5: the origin, the meaningful changes, today) and skip noise (formatting, renames). Give each a `say`: the first one explains the original purpose, each later one what changed and why (from the commit message and diff; say so when the reason isn't recorded instead of inventing one), and a final revision without `commit` describes the code today. Link each revision to the previous one, as with trace hops ("A year later, an outage showed…").
+
+### PR walkthroughs
+
+Walk through a PR in the **order of understanding**, not file by file and not in diff order. Each step should only need what earlier steps explained:
+
+1. **Main purpose**: what problem the PR solves and the shape of the solution, with a short diagram if it touches several modules.
+2. **Main abstractions**: the new or changed types, interfaces and entry points that everything else is built around.
+3. **Tests**: what the tests say the change must do. They are the spec, and they're easier to read once the abstractions are known.
+4. **Implementation details**: how the abstractions are implemented, the edge cases, and the ripple effects (callers updated, config, migrations).
+
+Use `diff` steps with `focus` for edited and deleted code (with `"side": "old"` for what was removed), ordinary spotlights for code that's entirely new, and a `history` when the PR deletes or rewrites code whose original purpose matters.
 
 ### Writing good content
 

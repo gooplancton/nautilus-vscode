@@ -186,14 +186,14 @@
     const backLabel = d?.returnTitle ? `↩ Back to “${d.returnTitle}”` : '↩ Back to the main path';
     const tn = m.traceNav;
     const nextLabel = tn?.hasNext
-      ? 'Next hop ›'
+      ? `Next ${tn.unit ?? 'hop'} ›`
       : d
         ? d.position === d.count ? 'Done ↩' : m.stepComplete ? 'Next ›' : 'Skip ›'
         : m.isLast ? 'Finish ✓' : m.stepComplete ? 'Next ›' : 'Skip ›';
     const nav = h(
       'nav',
       {},
-      h('button', { class: 'secondary', disabled: !d && m.isFirst && !tn?.hasPrev, onclick: () => post({ kind: 'nav', target: 'prev' }) }, tn?.hasPrev ? '‹ Prev hop' : '‹ Back'),
+      h('button', { class: 'secondary', disabled: !d && m.isFirst && !tn?.hasPrev, onclick: () => post({ kind: 'nav', target: 'prev' }) }, tn?.hasPrev ? `‹ Prev ${tn.unit ?? 'hop'}` : '‹ Back'),
       m.hasNarration
         ? h(
             'button',
@@ -392,6 +392,8 @@
         return traceView(b);
       case 'diff':
         return diffView(b);
+      case 'history':
+        return historyView(b);
       case 'command':
         return h(
           'section',
@@ -576,6 +578,17 @@
     if (b.noteHtml) parts.push(md(b.noteHtml));
     if (b.loading) parts.push(h('div', { class: 'muted small' }, 'Loading…'));
     if (b.error) parts.push(h('div', { class: 'error' }, `✖ ${b.error}`));
+    if (b.focus?.length) {
+      parts.push(
+        h('ul', { class: 'diff-focus' }, b.focus.map((f, i) =>
+          h('li', {},
+            h('button', { class: 'link-btn', title: 'Show this part of the diff', onclick: () => post({ kind: 'diffFocus', block: b.index, focus: i }) }, `◎ ${f.label}`),
+            f.noteHtml ? h('span', { class: 'muted small' }, ' — ', md(f.noteHtml, 'md inline')) : null,
+            f.warning ? h('div', { class: 'warn' }, `⚠ ${f.warning}`) : null,
+            f.error ? h('div', { class: 'error' }, `✖ ${f.error}`) : null,
+          ))),
+      );
+    }
     if (b.commits.length) {
       parts.push(
         h('details', { class: 'commits', open: b.commits.length <= 3 }, h('summary', {}, `${b.commits.length} commit${b.commits.length > 1 ? 's' : ''}`),
@@ -600,6 +613,56 @@
     }
     if (!b.loading && !b.error && !b.files.length) parts.push(h('div', { class: 'muted small' }, 'No changes in this range.'));
     return h('section', { class: 'block diff' }, parts);
+  }
+
+  // ------------------------------------------------------------- history
+
+  function historyView(b) {
+    const parts = [h('div', { class: 'block-label' }, b.title ? `History · ${b.title}` : `History · ${b.snippet}`)];
+    if (b.title) parts.push(h('div', { class: 'hop-loc' }, b.snippet));
+    if (b.loading) parts.push(h('div', { class: 'muted small' }, 'Reading the history…'));
+    if (b.error) parts.push(h('div', { class: 'error' }, `✖ ${b.error}`));
+    if (b.revisions.length > 1) {
+      parts.push(
+        h(
+          'div',
+          { class: 'trace-controls' },
+          h('button', { class: 'secondary', disabled: b.current === 0, title: 'Previous revision', onclick: () => post({ kind: 'prevHop', block: b.index }) }, '‹'),
+          h('span', { class: 'hop-count' }, `${b.current + 1} / ${b.revisions.length}`),
+          h('button', { disabled: b.current >= b.revisions.length - 1, onclick: () => post({ kind: 'nextHop', block: b.index }) }, 'Next revision ›'),
+          h('button', { class: 'secondary', title: 'Play every revision in one go', onclick: () => post({ kind: 'playTrace', block: b.index }) }, '▶ Play all'),
+        ),
+      );
+    }
+    if (b.revisions.length) {
+      parts.push(
+        h(
+          'ol',
+          { class: 'hops revisions' },
+          b.revisions.map((r, i) =>
+            h(
+              'li',
+              { class: `hop seg ${i === b.current ? 'current' : ''}`, 'data-block': b.index, 'data-seg': i, 'data-hop': i, onclick: () => post({ kind: 'hop', block: b.index, hop: i }) },
+              r.today
+                ? h('div', { class: 'rev-head' }, h('strong', {}, 'Today'))
+                : h(
+                    'div',
+                    { class: 'rev-head' },
+                    r.sha ? h('code', {}, r.sha) : null,
+                    ' ',
+                    h('span', { class: 'rev-subject' }, r.subject ?? ''),
+                    r.added !== undefined ? h('span', { class: 'change-stat' }, ' ', h('span', { class: 'plus' }, `+${r.added}`), ' ', h('span', { class: 'minus' }, `−${r.removed}`)) : null,
+                  ),
+              r.author || r.when ? h('div', { class: 'muted small' }, [r.author, r.when].filter(Boolean).join(', ')) : null,
+              r.html ? md(r.html, 'md inline') : null,
+              r.warning ? h('div', { class: 'warn' }, `⚠ ${r.warning}`) : null,
+              r.error ? h('div', { class: 'error' }, `✖ ${r.error}`) : null,
+            ),
+          ),
+        ),
+      );
+    }
+    return h('section', { class: 'block history' }, parts);
   }
 
   // ---------------------------------------------------------- decisions

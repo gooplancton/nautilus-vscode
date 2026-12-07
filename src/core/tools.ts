@@ -43,6 +43,8 @@ export interface McpHost {
   extraState?(): Record<string, unknown>;
   /** Guided-task support; tasks are unavailable without it. */
   task?: TaskHost;
+  /** Line history of a snippet (for writing history blocks), oldest first. */
+  snippetHistory?(at: Location): Promise<unknown>;
   /** Call hierarchy from the language server (for building traces). */
   callTree?(at: Location, direction: 'outgoing' | 'incoming', depth: number): Promise<CallNode>;
   log(message: string): void;
@@ -173,6 +175,21 @@ export function defineTools(host: McpHost): ToolDef[] {
           throw new Error('Call hierarchy is not available here.');
         }
         return host.callTree(at, direction ?? 'outgoing', depth ?? 2);
+      },
+    },
+    {
+      name: 'snippet_history',
+      description:
+        'The line history of a snippet (`git log -L`), oldest first: every commit that changed those lines, with its full message, author, date and the diff of just the snippet. Use it to write a history block: read why the code was introduced and why each change was made, pick the revisions that tell the story, and write a say/show for each.',
+      input: {
+        at: LocationSchema.describe('The snippet as it is today (symbol, match or lines).'),
+      },
+      annotations: { readOnlyHint: true },
+      run: async ({ at }) => {
+        if (!host.snippetHistory) {
+          throw new Error('Snippet history needs a git repository.');
+        }
+        return host.snippetHistory(at);
       },
     },
     {

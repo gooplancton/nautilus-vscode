@@ -3,7 +3,9 @@ import * as vscode from 'vscode';
 import { McpHost, RunningMcpServer, startMcpServer } from './core/mcpServer';
 import {
   Block,
+  DiffFocus,
   ExerciseBlock,
+  HistoryBlock,
   Location,
   NormalizedWalkthrough,
   QuizBlock,
@@ -14,13 +16,14 @@ import {
 import { DEFAULT_POLICY, NotifyPolicy } from './core/notify';
 import { Session } from './core/session';
 import { OpencodeBridge, extractSessionId } from './opencode/bridge';
-import { ResolvedLocation, resolveLocation, toRelative, toUri, workspaceRoot } from './vscode/anchors';
+import { ResolvedLocation, linesAt, resolveLocation, toRelative, toUri, workspaceRoot } from './vscode/anchors';
 import { ExerciseTracker } from './vscode/exercise';
 import { PanelMessage, WalkthroughPanel } from './vscode/panel';
 import { codeColumn } from './vscode/columns';
 import { Spotlight } from './vscode/spotlight';
 import { EngineStatus } from './tts/kokoro';
-import { NarrationPlan, Segment, captionIdentifiers, narrationPlan, traceSegments } from './core/speech';
+import { NarrationPlan, Segment, captionIdentifiers, historySegments, narrationPlan, traceSegments } from './core/speech';
+import { LineRevision, mapRange } from './core/linehistory';
 import { NarrationFocus, findWords } from './vscode/focus';
 import { partsView } from './core/parts';
 import { PinView, pinView, shortSha, walkthroughPaths } from './core/pin';
@@ -64,6 +67,8 @@ class Controller implements vscode.Disposable, McpHost {
   private traceTimer?: ReturnType<typeof setInterval>;
   /** Diff blocks of the current step. */
   private diffs = new Map<number, DiffView>();
+  /** History blocks of the current step: the revisions and the one shown. */
+  private histories = new Map<number, HistoryView>();
   private activation = 0;
   private speaking = false;
   private lastWalkthrough?: NormalizedWalkthrough;
@@ -316,6 +321,39 @@ class Controller implements vscode.Disposable, McpHost {
     });
   }
 
+  /** McpHost: a snippet's line history, for the agent writing a history block. */
+  async snippetHistory(at: Location): Promise<unknown> {
+    const cp = this.checkpoints;
+    if (!cp || !this.gitReady) {
+      throw new Error('The workspace is not a git repository.');
+    }
+    const r = await resolveLocation(at);
+    const lines: [number, number] = [r.range.start.line + 1, r.range.end.line + 1];
+    const revs = await cp.lineHistory(at.path, lines);
+    const msgs = await cp.messages(revs.map((x) => x.sha));
+    const clip = (patch: string) => {
+      const l = patch.split('\n');
+      return l.length > 80 ? [...l.slice(0, 80), `… (${l.length - 80} more lines)`].join('\n') : patch;
+    };
+    return {
+      snippet: { path: at.path, lines, ...(r.warning && { warning: r.warning }) },
+      revisions: revs.map((x) => ({
+        commit: x.sha,
+        date: x.date,
+        when: x.when,
+        author: x.author,
+        message: msgs.get(x.sha) ?? x.subject,
+        path: x.path,
+        ...(x.oldPath && x.oldPath !== x.path && { renamedFrom: x.oldPath }),
+        introduced: !x.oldRange,
+        lines: x.range,
+        added: x.added,
+        removed: x.removed,
+        diff: clip(x.patch),
+      })),
+    };
+  }
+
   /** Call hierarchy via the language server, as a tree of trace-ready locations. */
   async callTree(at: Location, direction: 'outgoing' | 'incoming', depth: number): Promise<CallNode> {
     const r = await resolveLocation(at);
@@ -448,6 +486,7 @@ class Controller implements vscode.Disposable, McpHost {
     }
     this.traces.clear();
     this.diffs.clear();
+    this.histories.clear();
     clearInterval(this.traceTimer);
 
     const wt = this.session.walkthrough;
@@ -500,8 +539,14 @@ class Controller implements vscode.Disposable, McpHost {
         }
       } else if (block.type === 'diff') {
         // Opening the diff editor is the "spotlight" of a diff step (unless something else is spotlighted).
-        const openIt = block.open !== false && !reveal && ![...this.diffs.values()].length;
+        const openIt = block.open !== false && !reveal && !this.diffOpened();
         await this.loadDiff(i, block, openIt);
+      } else if (block.type === 'history') {
+        await this.loadHistory(i, block);
+        if (!reveal && !this.diffOpened() && this.histories.get(i)?.revisions.length) {
+          await this.showHop(i, 0);
+          this.histories.get(i)!.opened = true;
+        }
       }
       if (token !== this.activation) {
         return; // user moved on meanwhile
@@ -585,12 +630,12 @@ class Controller implements vscode.Disposable, McpHost {
       if (b.type === 'narrate') {
         return hop === undefined ? this.planOf(b).segments.map((seg, local) => ({ ...seg, block, local, hop: undefined as number | undefined })) : [];
       }
-      if (b.type === 'trace') {
-        const segs = traceSegments(b.hops).map((seg, local) => ({ ...seg, block, local, hop: local as number | undefined }));
+      if (b.type === 'trace' || b.type === 'history') {
+        const segs = this.hopSegments(block, b).map((seg, local) => ({ ...seg, block, local, hop: local as number | undefined }));
         if (hop !== undefined) {
           return segs.filter((x) => x.hop === hop);
         }
-        return allHops || b.autoplay ? segs : segs.filter((x) => x.hop === (this.traces.get(block)?.current ?? 0));
+        return allHops || b.autoplay ? segs : segs.filter((x) => x.hop === (this.tour(block)?.current ?? 0));
       }
       return [];
     });
@@ -742,7 +787,7 @@ class Controller implements vscode.Disposable, McpHost {
         return hit;
       }
     }
-    return undefined;
+    return this.diffSpots()[0]?.focus.loc;
   }
 
   /** Resolve the `at` of the step's narration lines up front (no lag when a line starts). */
@@ -752,6 +797,7 @@ class Controller implements vscode.Disposable, McpHost {
       if (b.type !== 'narrate') {
         continue;
       }
+      const diff = this.diffSpots()[0];
       for (const [line, seg] of this.planOf(b).segments.entries()) {
         const f = seg.focus;
         const path = f?.path ?? primary?.location.path;
@@ -759,6 +805,15 @@ class Controller implements vscode.Disposable, McpHost {
           continue;
         }
         try {
+          if (diff && (f.side || primary === diff.focus.loc)) {
+            // A diff step: the line points into one side of the diff.
+            const side = f.side ?? diff.focus.side;
+            const p = f.path ?? diff.focus.path;
+            const same = p === diff.focus.path;
+            const within = same ? (side === diff.focus.side ? diff.focus.loc.range : diff.focus.other?.range) : undefined;
+            this.lineFocus.set(`${block}/${line}`, await resolveLocation({ ...f, path: p }, within, sideUri(diff.range, side, p)));
+            continue;
+          }
           const within = primary && (!f.path || f.path === primary.location.path) ? primary.range : undefined;
           this.lineFocus.set(`${block}/${line}`, await resolveLocation({ ...f, path }, within));
         } catch (e) {
@@ -790,8 +845,8 @@ class Controller implements vscode.Disposable, McpHost {
     // Look inside the current trace hop, or the step's spotlights / highlights.
     const scopes =
       seg.hop !== undefined
-        ? [this.traces.get(seg.block)?.hops[seg.hop]?.resolved]
-        : [...this.locs.values()].flat().map((x) => x.resolved);
+        ? [this.traces.get(seg.block)?.hops[seg.hop]?.resolved ?? this.revisionSpot(seg.block, seg.hop)]
+        : [...[...this.locs.values()].flat().map((x) => x.resolved), ...this.diffSpots().map((x) => x.focus.loc)];
     for (const scope of scopes) {
       if (!scope) {
         continue;
@@ -806,8 +861,11 @@ class Controller implements vscode.Disposable, McpHost {
     this.narrationFocus.clear();
   }
 
-  /** Move a trace's spotlight to hop `hop`. */
+  /** Move a trace's spotlight to hop `hop` (a history block: show revision `hop`). */
   private async showHop(block: number, hop: number): Promise<void> {
+    if (this.histories.has(block)) {
+      return this.showRevision(block, hop);
+    }
     const t = this.traces.get(block);
     const loc = t?.hops[hop]?.resolved;
     if (!t || !loc) {
@@ -824,7 +882,7 @@ class Controller implements vscode.Disposable, McpHost {
   /** Without a voice, step through the hops on a timer. */
   private animateTrace(block: number): void {
     clearInterval(this.traceTimer);
-    const t = this.traces.get(block);
+    const t = this.tour(block);
     if (!t) {
       return;
     }
@@ -835,7 +893,7 @@ class Controller implements vscode.Disposable, McpHost {
     let hop = 0;
     void this.showHop(block, hop);
     this.traceTimer = setInterval(() => {
-      if (++hop >= t.hops.length) {
+      if (++hop >= t.count) {
         clearInterval(this.traceTimer);
         return;
       }
@@ -845,11 +903,11 @@ class Controller implements vscode.Disposable, McpHost {
 
   /** Go to a trace hop on the learner's request: spotlight it and narrate just that hop. */
   private async goHop(block: number, hop: number): Promise<void> {
-    const t = this.traces.get(block);
+    const t = this.tour(block);
     if (!t) {
       return;
     }
-    const target = Math.max(0, Math.min(t.hops.length - 1, hop));
+    const target = Math.max(0, Math.min(t.count - 1, hop));
     clearInterval(this.traceTimer);
     this.tts.stop();
     await this.showHop(block, target);
@@ -862,13 +920,221 @@ class Controller implements vscode.Disposable, McpHost {
   /** The step's hop-by-hop trace (if any): Next/Back move through its hops before leaving the step. */
   private manualTrace(): { block: number; current: number; count: number } | undefined {
     const step = this.session.currentStep;
-    for (const [block, t] of this.traces) {
+    for (const block of [...new Set([...this.traces.keys(), ...this.histories.keys()])].sort((a, b) => a - b)) {
       const b = step?.blocks[block];
-      if (b?.type === 'trace' && !b.autoplay) {
-        return { block, current: t.current, count: t.hops.length };
+      const t = this.tour(block);
+      if ((b?.type === 'trace' || b?.type === 'history') && !b.autoplay && t && t.count > 1) {
+        return { block, ...t };
       }
     }
     return undefined;
+  }
+
+  /** Position in a trace's hops or a history's revisions. */
+  private tour(block: number): { current: number; count: number } | undefined {
+    const t = this.traces.get(block);
+    if (t) {
+      return { current: t.current, count: t.hops.length };
+    }
+    const h = this.histories.get(block);
+    return h?.revisions.length ? { current: h.current, count: h.revisions.length } : undefined;
+  }
+
+  /** Narration of a trace (per hop) or a history (per revision). */
+  private hopSegments(block: number, b: Block & { type: 'trace' | 'history' }): Segment[] {
+    if (b.type === 'trace') {
+      return traceSegments(b.hops);
+    }
+    return historySegments(this.histories.get(block)?.revisions ?? []);
+  }
+
+  // ------------------------------------------------------------- history
+
+  /** Resolve a history block: the snippet today, its line history, and the revisions to show. */
+  private async loadHistory(block: number, b: HistoryBlock): Promise<void> {
+    const cp = this.checkpoints;
+    const view: HistoryView = { revisions: [], current: 0 };
+    this.histories.set(block, view);
+    if (!cp || !this.gitReady) {
+      view.error = 'The workspace is not a git repository.';
+      return;
+    }
+    const snippet = await this.resolve(b.at);
+    view.snippet = snippet;
+    const today = snippet.resolved;
+    if (!today) {
+      view.error = snippet.error;
+      return;
+    }
+    const lines: [number, number] = [today.range.start.line + 1, today.range.end.line + 1];
+    let revs: LineRevision[];
+    try {
+      revs = await cp.lineHistory(b.at.path, lines);
+    } catch (e) {
+      view.error = `No history for ${b.at.path}:${lines[0]}-${lines[1]}: ${(e as Error).message.split('\n')[0]}`;
+      return;
+    }
+    const fromRev = (rev: LineRevision, authored?: { say?: string; show?: string }): RevisionView => ({
+      ...authored,
+      sha: rev.sha,
+      rev,
+      subject: rev.subject,
+      author: rev.author,
+      when: rev.when,
+      caption: `\`${shortSha(rev.sha)}\` ${rev.subject}`,
+      speech: `${rev.subject.replace(/[`*_]/g, '')}. ${rev.author}, ${rev.when}.`,
+    });
+    if (!b.revisions) {
+      view.revisions = revs.map((r) => fromRev(r));
+      if (!revs.length) {
+        view.error = 'git found no commits that changed these lines (are they committed?).';
+      }
+      return;
+    }
+    view.revisions = await Promise.all(
+      b.revisions.map(async (r): Promise<RevisionView> => {
+        if (!r.commit) {
+          return { ...r, today, caption: 'Today', speech: 'And this is the code today.', subject: 'Today' };
+        }
+        const sha = await cp.resolveCommit(r.commit);
+        if (!sha) {
+          return { ...r, caption: `\`${r.commit.slice(0, 7)}\``, speech: 'This commit is missing from your clone.', subject: r.commit.slice(0, 7), error: `Commit ${r.commit.slice(0, 7)} isn't in your clone (try git fetch).` };
+        }
+        const rev = revs.find((x) => x.sha === sha);
+        if (rev) {
+          return fromRev(rev, r);
+        }
+        // Not in the line history: show the whole commit's change to the file.
+        const info = (await cp.resolveRange(sha).catch(() => undefined))?.commits[0];
+        const parent = await cp.resolveCommit(`${sha}^`);
+        return {
+          ...r,
+          sha,
+          parent,
+          subject: info?.subject ?? shortSha(sha),
+          author: info?.author,
+          when: info?.when,
+          caption: `\`${shortSha(sha)}\` ${info?.subject ?? ''}`,
+          speech: info?.subject || 'A commit that changed this file.',
+          warning: "git log -L doesn't list this commit for these lines; showing its whole change to the file.",
+        };
+      }),
+    );
+  }
+
+  /** Where the snippet is in revision `hop` (its new side), for the reading cursor. */
+  private revisionSpot(block: number, hop: number): ResolvedLocation | undefined {
+    const h = this.histories.get(block);
+    const r = h?.revisions[hop];
+    if (!r) {
+      return undefined;
+    }
+    if (r.today) {
+      return r.today;
+    }
+    return r.rev && r.sha ? linesAt(checkpointUriOf(r.sha, r.rev.path), r.rev.path, r.rev.range) : undefined;
+  }
+
+  /** Show one revision: the commit's diff of the snippet, everything else dimmed. */
+  private async showRevision(block: number, hop: number): Promise<void> {
+    const h = this.histories.get(block);
+    const r = h?.revisions[hop];
+    const path = h?.snippet?.resolved?.location.path;
+    if (!h || !r || !path) {
+      return;
+    }
+    h.current = hop;
+    this.spotlight.clear();
+    this.changeDecorations.set(undefined);
+    const note = `${hop + 1}/${h.revisions.length}${r.sha ? ` · ${shortSha(r.sha)}` : ' · today'}`;
+    this.panel.post({ kind: 'traceHop', block, hop });
+    if (r.today) {
+      this.spotlight.spotlight([r.today], 0.3, note);
+      await this.spotlight.reveal(r.today);
+      return;
+    }
+    if (!r.sha) {
+      return;
+    }
+    const filePath = r.rev?.path ?? path;
+    const right = checkpointUriOf(r.sha, filePath);
+    const parent = r.rev ? r.rev.parent : r.parent;
+    const oldPath = r.rev ? r.rev.oldPath : filePath;
+    const spots: ResolvedLocation[] = [];
+    if (r.rev) {
+      spots.push(linesAt(right, filePath, r.rev.range));
+      if (parent && oldPath && r.rev.oldRange) {
+        spots.push(linesAt(checkpointUriOf(parent, oldPath), oldPath, r.rev.oldRange));
+      }
+      this.spotlight.spotlight(spots, 0.3, note);
+    }
+    const line = r.rev ? r.rev.range[0] - 1 : 0;
+    const opts = { preview: true, preserveFocus: true, viewColumn: codeColumn(), selection: new vscode.Range(line, 0, line, 0) };
+    const title = `${filePath.split('/').pop()} @ ${shortSha(r.sha)}${r.subject ? `: ${r.subject}` : ''}`;
+    if (parent && oldPath) {
+      await vscode.commands.executeCommand('vscode.diff', checkpointUriOf(parent, oldPath), right, title, opts);
+    } else {
+      // The commit created the file: just show it.
+      await vscode.window.showTextDocument(right, opts);
+    }
+    centerOn(right, opts.selection);
+  }
+
+  // ---------------------------------------------------------- diff focus
+
+  /** A diff or history block already opened the diff editor in this step. */
+  private diffOpened(): boolean {
+    return [...this.diffs.values()].some((d) => d.opened) || [...this.histories.values()].some((h) => h.opened);
+  }
+
+  /** Resolved focuses of the step's diff blocks (first block first). */
+  private diffSpots(): { range: ResolvedRange; focus: FocusView & { loc: ResolvedLocation } }[] {
+    return [...this.diffs.keys()]
+      .sort((a, b) => a - b)
+      .flatMap((k) => {
+        const d = this.diffs.get(k)!;
+        return (d.focus ?? []).flatMap((f) => (f.loc && d.range ? [{ range: d.range, focus: f as FocusView & { loc: ResolvedLocation } }] : []));
+      });
+  }
+
+  /** Resolve a diff focus on its side, and find the matching lines on the other side. */
+  private async resolveDiffFocus(range: ResolvedRange, d: { files: ChangedFile[]; perFile: Record<string, string> }, f: DiffFocus): Promise<FocusView> {
+    const side = f.side ?? 'new';
+    const status = d.files.find((x) => x.path === f.path)?.status;
+    const label = `${f.path}${side === 'old' ? ' (before)' : ''}`;
+    try {
+      if (side === 'new' && status === 'deleted') {
+        throw new Error('the file is deleted in this change: point at it with "side": "old"');
+      }
+      if (side === 'old' && status === 'added') {
+        throw new Error('the file is new in this change: it has no "old" side');
+      }
+      const loc = await resolveLocation(f, undefined, sideUri(range, side, f.path));
+      const lines: [number, number] = [loc.range.start.line + 1, loc.range.end.line + 1];
+      const m = mapRange(d.perFile[f.path], side, lines);
+      const other = side === 'old' ? 'new' : 'old';
+      const otherExists = !(other === 'new' && status === 'deleted') && !(other === 'old' && status === 'added');
+      return {
+        path: f.path,
+        side,
+        note: f.note,
+        status,
+        loc,
+        other: m.range && otherExists ? linesAt(sideUri(range, other, f.path), f.path, m.range) : undefined,
+        line: side === 'new' ? lines[0] : m.line,
+        oldLine: side === 'old' ? lines[0] : m.line,
+        label: `${f.path}:${lines[0]}${lines[1] > lines[0] ? `-${lines[1]}` : ''}${side === 'old' ? ' (before)' : ''}`,
+        warning: loc.warning,
+      };
+    } catch (e) {
+      this.log(`Diff focus ${label}: ${(e as Error).message}`);
+      return { path: f.path, side, note: f.note, status, label, line: 1, oldLine: 1, error: (e as Error).message };
+    }
+  }
+
+  /** Open a diff focus: its file's diff, scrolled to it. */
+  private async openFocus(range: ResolvedRange, f: FocusView): Promise<void> {
+    await this.openRangeDiff(range, f.path, f.status, f.status === 'deleted' ? f.oldLine : f.line);
   }
 
   /** Spotlight + reading cursor off/on for the current step (to look around the surrounding code). */
@@ -1000,29 +1266,48 @@ class Controller implements vscode.Disposable, McpHost {
     }
     try {
       const range = await cp.resolveRange(b.range);
-      const d = await cp.diff(range.from, range.to, b.files);
-      this.diffs.set(block, { range, files: d.files, perFile: d.perFile });
+      const foci = b.focus ? (Array.isArray(b.focus) ? b.focus : [b.focus]) : [];
+      // Focused files are part of the diff even when `files` leaves them out.
+      const files = b.files && [...new Set([...b.files, ...foci.map((f) => f.path)])];
+      const d = await cp.diff(range.from, range.to, files);
+      const focus = await Promise.all(foci.map((f) => this.resolveDiffFocus(range, d, f)));
+      const view: DiffView = { range, files: d.files, perFile: d.perFile, focus };
+      this.diffs.set(block, view);
+      const lit = focus.filter((f) => f.loc);
+      if (lit.length) {
+        this.spotlight.spotlight(lit.flatMap((f) => [f.loc!, ...(f.other ? [f.other] : [])]), 0.3, lit[0].note);
+        for (const f of lit.slice(1).filter((x) => x.note)) {
+          this.spotlight.highlight([{ loc: f.loc!, note: f.note }]);
+        }
+      }
       const first = d.files.find((f) => f.status !== 'deleted') ?? d.files[0];
-      if (open && first) {
-        await this.openRangeDiff(range, first.path, first.status);
+      if (open && (focus[0] || first)) {
+        view.opened = true;
+        if (focus[0]) {
+          await this.openFocus(range, focus[0]);
+        } else {
+          await this.openRangeDiff(range, first.path, first.status);
+        }
       }
     } catch (e) {
       this.diffs.set(block, { error: (e as Error).message });
     }
   }
 
-  private async openRangeDiff(range: ResolvedRange, path: string, status?: string): Promise<void> {
-    const left = checkpointUriOf(range.from, path);
-    const right = range.to ? checkpointUriOf(range.to, path) : toUri(path);
+  /** `line` (1-based): scroll there (new side; old side for a deleted file). */
+  private async openRangeDiff(range: ResolvedRange, path: string, status?: string, line?: number): Promise<void> {
+    const left = sideUri(range, 'old', path);
+    const right = sideUri(range, 'new', path);
+    const at = line ? new vscode.Range(line - 1, 0, line - 1, 0) : undefined;
+    const opts = { preview: true, preserveFocus: true, viewColumn: codeColumn(), ...(at && { selection: at }) };
     if (status === 'deleted') {
-      await vscode.window.showTextDocument(left, { preview: true, preserveFocus: true, viewColumn: codeColumn() });
+      await vscode.window.showTextDocument(left, opts);
       return;
     }
-    await vscode.commands.executeCommand('vscode.diff', left, right, `${path} (${range.label})`, {
-      preview: true,
-      preserveFocus: true,
-      viewColumn: codeColumn(),
-    });
+    await vscode.commands.executeCommand('vscode.diff', left, right, `${path} (${range.label})`, opts);
+    if (at) {
+      centerOn(right, at);
+    }
   }
 
   private stopSpeaking(): void {
@@ -1079,10 +1364,10 @@ class Controller implements vscode.Disposable, McpHost {
       parts: partsModel,
       pin: this.pin && (this.pin.state === 'match' || !this.pinDismissed.has(this.pin.commit)) ? this.pin : undefined,
       spotlightOff: this.spotlightOff,
-      hasSpotlight: this.spotlight.hasFocus || !!step?.blocks.some((b) => b.type === 'spotlight' || b.type === 'highlight' || b.type === 'trace'),
+      hasSpotlight: this.spotlight.hasFocus || !!step?.blocks.some((b) => b.type === 'spotlight' || b.type === 'highlight' || b.type === 'trace' || b.type === 'history'),
       traceNav: (() => {
         const tr = this.manualTrace();
-        return tr && { hasNext: tr.current < tr.count - 1, hasPrev: tr.current > 0, hop: tr.current + 1, count: tr.count };
+        return tr && { hasNext: tr.current < tr.count - 1, hasPrev: tr.current > 0, hop: tr.current + 1, count: tr.count, unit: step?.blocks[tr.block]?.type === 'history' ? 'revision' : 'hop' };
       })(),
       steps: wt.steps.map((st, i) => ({
         partStart: partsModel?.boundaries.includes(i),
@@ -1098,7 +1383,7 @@ class Controller implements vscode.Disposable, McpHost {
       offers: step && !step.detour
         ? s.detours().filter((d) => d.from === step.id).map((d) => ({ id: d.id, title: d.title, count: d.stepIds.length, kept: d.kept, question: d.question }))
         : [],
-      hasNarration: !!step?.blocks.some((b) => b.type === 'narrate') && this.tts.name !== 'off',
+      hasNarration: !!step?.blocks.some((b) => b.type === 'narrate' || b.type === 'trace' || b.type === 'history') && this.tts.name !== 'off',
       speaking: this.speaking,
       questions: s.questions
         .filter((q) => !step || q.stepId === step.id)
@@ -1217,12 +1502,39 @@ class Controller implements vscode.Disposable, McpHost {
                 error: d?.error,
                 label: d?.range?.label,
                 commits: (d?.range?.commits ?? []).map((c) => ({ sha: c.sha.slice(0, 7), subject: c.subject, author: c.author, when: c.when })),
+                focus: (d?.focus ?? []).map((f) => ({ label: f.label, noteHtml: f.note ? ri(f.note) : undefined, error: f.error, warning: f.warning })),
                 files: (d?.files ?? []).map((f) => ({
                   path: f.path,
                   status: f.status,
                   added: f.added,
                   removed: f.removed,
                   preview: previewLines(d?.perFile?.[f.path]),
+                })),
+              };
+            }
+            case 'history': {
+              const hv = this.histories.get(index);
+              const segs = historySegments(hv?.revisions ?? []);
+              return {
+                type: 'history',
+                index,
+                title: b.title,
+                snippet: hv?.snippet?.label ?? describeLoc(b.at),
+                loading: !hv,
+                error: hv?.error,
+                current: hv?.current ?? 0,
+                revisions: (hv?.revisions ?? []).map((r, n) => ({
+                  sha: r.sha && shortSha(r.sha),
+                  today: !!r.today,
+                  subject: r.subject,
+                  author: r.author,
+                  when: r.when,
+                  added: r.rev?.added,
+                  removed: r.rev?.removed,
+                  // The caption only when it says more than the commit line.
+                  html: r.say || r.show ? ri(segs[n].caption) : undefined,
+                  error: r.error,
+                  warning: r.warning,
                 })),
               };
             }
@@ -1556,9 +1868,17 @@ class Controller implements vscode.Disposable, McpHost {
       case 'hop':
         return this.goHop(m.block, m.hop);
       case 'nextHop':
-        return this.goHop(m.block, (this.traces.get(m.block)?.current ?? 0) + 1);
+        return this.goHop(m.block, (this.tour(m.block)?.current ?? 0) + 1);
       case 'prevHop':
-        return this.goHop(m.block, (this.traces.get(m.block)?.current ?? 0) - 1);
+        return this.goHop(m.block, (this.tour(m.block)?.current ?? 0) - 1);
+      case 'diffFocus': {
+        const d = this.diffs.get(m.block);
+        const f = d?.focus?.[m.focus];
+        if (d?.range && f) {
+          await this.openFocus(d.range, f);
+        }
+        return;
+      }
       case 'toggleSpotlight':
         this.toggleSpotlight();
         return;
@@ -2045,7 +2365,68 @@ interface DiffView {
   range?: ResolvedRange;
   files?: ChangedFile[];
   perFile?: Record<string, string>;
+  focus?: FocusView[];
+  /** This block opened the diff editor when the step started. */
+  opened?: boolean;
   error?: string;
+}
+
+interface FocusView {
+  path: string;
+  side: 'old' | 'new';
+  note?: string;
+  status?: ChangedFile['status'];
+  /** The focused lines on their side, and the matching lines on the other side. */
+  loc?: ResolvedLocation;
+  other?: ResolvedLocation;
+  /** Where to scroll, 1-based, on the new and old side. */
+  line: number;
+  oldLine: number;
+  label: string;
+  warning?: string;
+  error?: string;
+}
+
+interface RevisionView {
+  say?: string;
+  show?: string;
+  /** Default caption / speech (from the commit). */
+  caption: string;
+  speech: string;
+  sha?: string;
+  /** The snippet in this commit (when git log -L lists it). */
+  rev?: LineRevision;
+  /** Without `rev`: the commit's parent. */
+  parent?: string;
+  subject?: string;
+  author?: string;
+  when?: string;
+  /** The snippet as it is today (a revision without a commit). */
+  today?: ResolvedLocation;
+  warning?: string;
+  error?: string;
+}
+
+interface HistoryView {
+  snippet?: LocState;
+  revisions: RevisionView[];
+  current: number;
+  opened?: boolean;
+  error?: string;
+}
+
+/** Scroll the editors showing `uri` (e.g. a diff's modified side, which the original side follows) so `at` is centered. */
+function centerOn(uri: vscode.Uri, at: vscode.Range): void {
+  for (const e of vscode.window.visibleTextEditors) {
+    if (e.document.uri.toString() === uri.toString()) {
+      e.revealRange(at, vscode.TextEditorRevealType.InCenter);
+    }
+  }
+}
+
+/** A file on one side of a resolved range: the old commit, or the new one (the working tree when the range ends there). */
+function sideUri(range: ResolvedRange, side: 'old' | 'new', path: string): vscode.Uri {
+  return side === 'old' ? checkpointUriOf(range.from, path) : range.to ? checkpointUriOf(range.to, path) : toUri(path);
 }
 
 /** First lines of a file's hunks, for the panel preview. */

@@ -180,3 +180,53 @@ test('panel: editor-area host, side bar placeholder, caption line', { skip: !chr
     await browser.close();
   }
 });
+
+test('panel: history timeline and diff focus links', { skip: !chromium && 'Playwright not installed' }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e: Error) => errors.push(String(e)));
+    await page.setContent(html());
+    const show = async (m: unknown) => {
+      await page.evaluate((x: unknown) => window.postMessage({ kind: 'model', model: x }, '*'), m);
+      await page.waitForTimeout(50);
+    };
+    const history = {
+      type: 'history',
+      index: 0,
+      title: 'How retries came to be',
+      snippet: 'src/retry.ts:10-24',
+      current: 1,
+      revisions: [
+        { sha: 'aaaaaaa', subject: 'add retry', author: 'ana', when: '2 years ago', added: 8, removed: 0, html: '<p>Added for flaky uploads.</p>' },
+        { sha: 'bbbbbbb', subject: 'cap retries', author: 'bo', when: '1 year ago', added: 2, removed: 1 },
+        { today: true, subject: 'Today', html: 'Now with jitter.' },
+      ],
+    };
+    const diff = {
+      type: 'diff',
+      index: 1,
+      range: 'main...HEAD',
+      label: 'main...HEAD',
+      commits: [],
+      files: [],
+      focus: [{ label: 'src/retry.ts:12-15 (before)', noteHtml: 'the old cap' }, { label: 'src/x.ts:3', error: 'text "zzz" not found' }],
+    };
+    await show(model({ parts: undefined, step: { id: 's', title: 'S', blocks: [history, diff] }, traceNav: { hasNext: true, hasPrev: true, hop: 2, count: 3, unit: 'revision' } }));
+    assert.deepEqual(await page.locator('nav button').allTextContents(), ['‹ Prev revision', '🔊 Play', '◉ Spotlight', 'Next revision ›']);
+    assert.equal(await page.textContent('.history .block-label'), 'History · How retries came to be');
+    assert.equal(await page.textContent('.history .hop-count'), '2 / 3');
+    assert.equal(await page.locator('.revisions .hop').count(), 3);
+    assert.match((await page.textContent('.revisions .hop.current')) ?? '', /bbbbbbb\s*cap retries\s*\+2 −1/);
+    assert.match((await page.textContent('.revisions .hop:last-child')) ?? '', /Today\s*Now with jitter/);
+    await page.evaluate(() => ((window as any).sent = []));
+    await page.click('.revisions .hop:first-child');
+    await page.click('.diff-focus button:has-text("src/retry.ts")');
+    assert.deepEqual(await page.evaluate(() => (window as any).sent), [{ kind: 'hop', block: 0, hop: 0 }, { kind: 'diffFocus', block: 1, focus: 0 }]);
+    assert.match((await page.textContent('.diff-focus')) ?? '', /the old cap.*✖ text "zzz" not found/s);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});

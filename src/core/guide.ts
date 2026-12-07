@@ -6,7 +6,10 @@ Block types: narrate (spoken + shown), markdown (shown), spotlight (dims everyth
 highlight (marks several ranges with notes), quiz (single | multiple | free), exercise (learner edits code,
 you review the diff), command (button that runs a shell command in a terminal), diagram (Mermaid; clickable linked
 nodes; narration lines can emphasize nodes), trace (spotlight hops through a call chain in sync with narration: build it
-with explore_calls), diff (walk through a commit/PR/worktree change: range "abc123" | "A..B" | "main...feature" | "worktree").
+with explore_calls), diff (walk through a commit/PR/worktree change: range "abc123" | "A..B" | "main...feature" | "worktree";
+focus: { path, match|lines, side: "old"|"new", note? } opens it scrolled there, dimmed around it; side "old" for deleted code),
+history (a snippet's story revision by revision from its origin to today: build it with snippet_history).
+PR walkthroughs go in order of understanding: main purpose → main abstractions → tests → implementation details.
 
 Narration: write narrate blocks as lines: [{ say, show? }], one sentence each. \`say\` is pronounced by a neural voice:
 plain words, acronyms spelled with hyphens ("A-P-I", "H-T-T-P"; JSON/REST/CRUD stay words), identifiers as words

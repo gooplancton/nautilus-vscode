@@ -35,20 +35,22 @@ export function toRelative(uri: vscode.Uri): string {
  * @param within search `match` inside this range first (narration focus
  *   points inside the spotlighted section; short snippets stay unambiguous).
  */
-export async function resolveLocation(loc: Location, within?: vscode.Range): Promise<ResolvedLocation> {
-  const uri = toUri(loc.path);
+export async function resolveLocation(loc: Location, within?: vscode.Range, at?: vscode.Uri): Promise<ResolvedLocation> {
+  const uri = at ?? toUri(loc.path);
   let doc: vscode.TextDocument;
   try {
     doc = await vscode.workspace.openTextDocument(uri);
   } catch {
-    throw new Error(`File not found: ${loc.path}`);
+    throw new Error(uri.scheme === 'file' ? `File not found: ${loc.path}` : `${loc.path} doesn't exist in that version`);
   }
   const problems: string[] = [];
   const lastLine = doc.lineCount - 1;
   const wholeLines = (a: number, b: number) =>
     new vscode.Range(a, 0, b, doc.lineAt(Math.min(b, lastLine)).range.end.character);
 
-  if (loc.symbol) {
+  if (loc.symbol && uri.scheme !== 'file') {
+    problems.push(`symbols can't be looked up in an old version of the file; use match or lines`);
+  } else if (loc.symbol) {
     const range = await findSymbol(uri, loc.symbol);
     if (range) {
       return { location: loc, uri, range: wholeLines(range.start.line, range.end.line), resolvedBy: 'symbol' };
@@ -153,4 +155,9 @@ function clamp(n: number, lo: number, hi: number): number {
 
 function truncate(s: string): string {
   return s.length > 40 ? `${s.slice(0, 37)}…` : s;
+}
+
+/** A whole-line location from 1-based lines, in any document (e.g. a file at an old commit). */
+export function linesAt(uri: vscode.Uri, path: string, [a, b]: [number, number]): ResolvedLocation {
+  return { location: { path, lines: [a, b] }, uri, range: new vscode.Range(a - 1, 0, b - 1, Number.MAX_SAFE_INTEGER), resolvedBy: 'lines' };
 }

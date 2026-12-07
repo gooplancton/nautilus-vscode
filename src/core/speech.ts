@@ -115,7 +115,7 @@ export interface Segment {
   /** Diagram nodes to emphasize while it's spoken. */
   nodes?: string[];
   /** Code to highlight inside the spotlight while it's spoken. */
-  focus?: { path?: string; symbol?: string; match?: string; endMatch?: string; lines?: [number, number] };
+  focus?: { path?: string; symbol?: string; match?: string; endMatch?: string; lines?: [number, number]; side?: 'old' | 'new' };
 }
 
 export interface NarrationPlan {
@@ -215,6 +215,14 @@ export function traceSegments(hops: { at: { path: string; symbol?: string }; say
     const label = h.at.symbol ? `\`${h.at.symbol}\`` : `\`${h.at.path.split('/').pop()}\``;
     const caption = (h.show ?? h.say ?? label).trim();
     return { caption, speech: h.say ? plainSpeech(h.say) : toSpeech(caption), paragraph: i === 0 };
+  });
+}
+
+/** History revisions: authored say/show, else the commit's own caption and speech. */
+export function historySegments(revs: { say?: string; show?: string; caption: string; speech: string }[]): Segment[] {
+  return revs.map((r, i) => {
+    const caption = (r.show ?? r.say ?? r.caption).trim();
+    return { caption, speech: r.say ? plainSpeech(r.say) : r.show ? toSpeech(r.show) : r.speech, paragraph: i === 0 };
   });
 }
 
