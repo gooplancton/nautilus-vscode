@@ -5,31 +5,30 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { mapRange } from '../core/linehistory';
-import { historySegments } from '../core/speech';
 import { parseWalkthrough } from '../core/schema';
 import { GitCheckpoints } from '../task/checkpoints';
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
 
-test('schema: history blocks and diff focus', () => {
+test('schema: history and diff sides', () => {
   const wt = parseWalkthrough({
     title: 'T',
     steps: [
       {
         title: 's',
-        blocks: [
-          { type: 'diff', range: 'main...HEAD', focus: { path: 'a.ts', lines: [3, 5], side: 'old', note: 'gone' } },
-          { type: 'diff', range: 'HEAD', focus: [{ path: 'a.ts', match: 'x' }, { path: 'b.ts' }] },
-          { type: 'history', at: { path: 'a.ts', symbol: 'f' }, revisions: [{ commit: 'abcdef1', say: 'first' }, { say: 'today' }] },
-          { type: 'narrate', lines: [{ say: 'here', at: { match: 'y', side: 'old' } }] },
+        do: [
+          { open: { diff: 'main...HEAD', path: 'a.ts' } },
+          { highlight: { lines: [3, 5], side: 'old', note: 'gone' } },
+          { history: { at: { path: 'a.ts', symbol: 'f' }, revisions: [{ commit: 'abcdef1', say: 'first' }, { say: 'today' }] } },
+          { say: 'here', at: { match: 'y', side: 'old' } },
         ],
       },
     ],
   });
-  assert.equal(wt.steps[0].blocks.length, 4);
-  assert.throws(() => parseWalkthrough({ title: 'T', steps: [{ title: 's', blocks: [{ type: 'history', at: { path: 'a' }, revisions: [{ commit: 'HEAD' }] }] }] }), /commit hash/);
-  assert.throws(() => parseWalkthrough({ title: 'T', steps: [{ title: 's', blocks: [{ type: 'diff', range: 'HEAD', focus: { path: 'a', side: 'left' } }] }] }));
+  assert.equal(wt.steps[0].do.length, 4);
+  assert.throws(() => parseWalkthrough({ title: 'T', steps: [{ title: 's', do: [{ history: { at: { path: 'a' }, revisions: [{ commit: 'HEAD' }] } }] }] }), /commit hash/);
+  assert.throws(() => parseWalkthrough({ title: 'T', steps: [{ title: 's', do: [{ highlight: { lines: [1, 2], side: 'left' } }] }] }));
 });
 
 const PATCH = [
@@ -117,14 +116,3 @@ test('lineHistory follows a snippet through its commits, oldest first', () => {
   });
 });
 
-test('historySegments: authored say/show win, else the commit caption', () => {
-  const segs = historySegments([
-    { caption: '`abc1234` add f', speech: 'add f. t, 2 days ago.' },
-    { say: 'Then the A-P-I changed.', show: 'Then the `API` changed.', caption: 'x', speech: 'x' },
-    { show: 'Today: `f` returns `2`.', caption: 'Today', speech: 'today' },
-  ]);
-  assert.deepEqual(segs.map((x) => x.caption), ['`abc1234` add f', 'Then the `API` changed.', 'Today: `f` returns `2`.']);
-  assert.equal(segs[0].speech, 'add f. t, 2 days ago.');
-  assert.equal(segs[1].speech, 'Then the A-P-I changed.');
-  assert.equal(segs[0].paragraph, true);
-});

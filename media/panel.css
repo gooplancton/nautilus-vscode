@@ -118,12 +118,10 @@ button.link-chip:hover { background: none !important; color: var(--vscode-foregr
   color: var(--vscode-descriptionForeground);
   margin-bottom: 2px;
 }
-.narrate { border-left: 3px solid var(--vscode-focusBorder); padding-left: 10px; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md.inline, .md.inline p { display: inline; margin: 0; }
 
-.locs .loc { margin: 4px 0; }
 .chip {
   font-family: var(--vscode-editor-font-family);
   font-size: 0.9em;
@@ -230,15 +228,37 @@ button.offer:hover { background: color-mix(in srgb, var(--vscode-charts-purple, 
 .detour-back { margin-top: 4px; font-size: 0.92em; }
 nav button { white-space: nowrap; }
 
-/* ---- subtitles: sentence being narrated ---- */
-.narrate .seg { border-radius: 3px; transition: background-color 150ms ease, color 150ms ease; }
-.narrate .seg.speaking {
+/* ---- transcript: what has played so far ---- */
+.transcript { margin: 8px 0; }
+.say-para { margin: 6px 0; line-height: 1.55; }
+.say { border-radius: 3px; cursor: pointer; transition: background-color 150ms ease, color 150ms ease; }
+.say:hover { background: var(--vscode-list-hoverBackground); }
+.say.ahead { color: var(--vscode-descriptionForeground); }
+.say.speaking {
   background: color-mix(in srgb, var(--vscode-editor-findMatchHighlightBackground, #ea5c0055) 70%, transparent);
   color: var(--vscode-editor-foreground);
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
   padding: 1px 2px;
 }
+.t-open, .t-mark { margin: 6px 0 2px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.t-open .block-label { flex-basis: 100%; margin-bottom: 0; }
+.t-open .warn, .t-open .error { flex-basis: 100%; }
+.t-open .chip .count { color: var(--vscode-descriptionForeground); margin-right: 6px; font-variant-numeric: tabular-nums; }
+.t-mark { margin: 2px 0; }
+.chip.mark { font-size: 0.82em; opacity: 0.85; }
+.chip.mark .dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+.c-focus .dot { background: var(--vscode-focusBorder); }
+.c-added .dot { background: var(--vscode-gitDecoration-addedResourceForeground, #81b88b); }
+.c-removed .dot { background: var(--vscode-gitDecoration-deletedResourceForeground, #c74e39); }
+.c-warning .dot { background: var(--vscode-editorWarning-foreground, #cca700); }
+.c-info .dot { background: var(--vscode-editorInfo-foreground, #3794ff); }
+.t-pause { border: none; border-top: 1px dashed var(--vscode-panel-border, #8884); margin: 10px 0; }
+.transcript-empty { margin: 10px 0; }
+.pip.hidden { opacity: 0.18; cursor: default; }
+.outline-step.hidden { list-style: none; }
+.discussion .qa-item.from-agent .md { margin-left: 10px; padding-left: 8px; border-left: 2px solid var(--vscode-focusBorder); }
+nav button.next { margin-left: auto; }
 .tts-status { margin-top: -4px; }
 
 /* ---- guided tasks ---- */
@@ -310,50 +330,6 @@ button.danger:hover { color: var(--vscode-errorForeground) !important; }
   stroke: var(--vscode-focusBorder) !important; stroke-width: 2.5px !important;
 }
 .diagram-caption { text-align: center; }
-
-/* ---- traces ---- */
-.hops { list-style: none; padding: 0; margin: 6px 0; counter-reset: hop; }
-.hop {
-  position: relative; padding: 5px 8px 5px 30px; margin: 0 0 2px; border-radius: 4px; cursor: pointer;
-  counter-increment: hop;
-}
-.hop::before {
-  content: counter(hop); position: absolute; left: 6px; top: 6px; width: 16px; height: 16px; border-radius: 50%;
-  font-size: 0.75em; line-height: 16px; text-align: center; background: var(--vscode-badge-background, #4d4d4d); color: var(--vscode-foreground);
-}
-.hop:not(:last-child)::after {
-  content: ''; position: absolute; left: 13px; top: 24px; bottom: -4px; border-left: 2px dotted var(--vscode-descriptionForeground); opacity: 0.6;
-}
-.hop:hover { background: var(--vscode-list-hoverBackground); }
-.hop.current { background: color-mix(in srgb, var(--vscode-focusBorder) 18%, transparent); }
-.hop.current::before { background: var(--vscode-focusBorder); color: #fff; }
-.hop.speaking { outline: 1px solid var(--vscode-focusBorder); }
-.hop-loc { font-family: var(--vscode-editor-font-family); font-size: 0.82em; color: var(--vscode-textLink-foreground); }
-
-/* ---- history ---- */
-.revisions .rev-head { display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; }
-.revisions .rev-subject { flex: 1; }
-.revisions .md { margin-top: 2px; }
-
-/* ---- diffs ---- */
-.diff-focus { list-style: none; padding: 0; margin: 4px 0; }
-.diff-focus li { margin: 2px 0; }
-.commits ul { margin: 4px 0; padding-left: 18px; }
-.commits li { margin: 2px 0; }
-.diff-file { margin: 6px 0; border: 1px solid var(--vscode-editorWidget-border, #454545); border-radius: 4px; }
-.diff-file > summary {
-  display: flex; gap: 8px; align-items: center; padding: 4px 8px; list-style: none;
-  font-family: var(--vscode-editor-font-family); font-size: 0.9em; color: var(--vscode-foreground);
-  background: var(--vscode-textCodeBlock-background);
-}
-.diff-file > summary::-webkit-details-marker { display: none; }
-.diff-file > summary .change-path { flex: 1; }
-.open-diff { font-family: var(--vscode-font-family); font-size: 0.85em; }
-pre.hunks { margin: 0; padding: 4px 0; border-radius: 0; max-height: 320px; overflow: auto; font-size: 0.85em; background: transparent; }
-.dl { padding: 0 8px; white-space: pre; }
-.d-add { background: var(--vscode-diffEditor-insertedLineBackground, rgba(155, 185, 85, 0.2)); }
-.d-del { background: var(--vscode-diffEditor-removedLineBackground, rgba(255, 0, 0, 0.2)); }
-.d-hunk { color: var(--vscode-descriptionForeground); background: var(--vscode-editorWidget-background, #252526); }
 
 /* ---- parts ---- */
 .pip.part-start { margin-left: 7px; }

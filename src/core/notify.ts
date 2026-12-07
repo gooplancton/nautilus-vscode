@@ -98,8 +98,8 @@ export function formatEvent(
         break;
       }
       body = [
-        `The learner submitted the exercise on ${where(ev.stepId)}, blockIndex ${ev.blockIndex}, attempt ${ev.attempt}.`,
-        `Review the change against the prompt${ev.rubric ? ' and rubric' : ''} (read the files or run tests if useful), then call ${tool('grade_exercise')} with stepId "${ev.stepId}", blockIndex ${ev.blockIndex}, passed, and Markdown feedback. If it fails, nudge; don't hand over the solution.`,
+        `The learner submitted the exercise on ${where(ev.stepId)}, command ${ev.command}, attempt ${ev.attempt}.`,
+        `Review the change against the prompt${ev.rubric ? ' and rubric' : ''} (read the files or run tests if useful), then call ${tool('grade_exercise')} with stepId "${ev.stepId}", command ${ev.command}, passed, and Markdown feedback. If it fails, nudge; don't hand over the solution.`,
         '',
         `Prompt:\n${ev.prompt}`,
         ev.rubric ? `\nRubric (hidden from the learner):\n${ev.rubric}` : '',
@@ -115,8 +115,8 @@ export function formatEvent(
     case 'quiz_answered': {
       if (ev.needsGrading) {
         body = [
-          `The learner answered the free-text question on ${where(ev.stepId)}, blockIndex ${ev.blockIndex}.`,
-          `Grade it with ${tool('grade_quiz')} (stepId "${ev.stepId}", blockIndex ${ev.blockIndex}, correct, feedback).`,
+          `The learner answered the free-text question on ${where(ev.stepId)}, command ${ev.command}.`,
+          `Grade it with ${tool('grade_quiz')} (stepId "${ev.stepId}", command ${ev.command}, correct, feedback).`,
           '',
           `Question: ${ev.question}`,
           ev.referenceAnswer ? `Reference answer: ${ev.referenceAnswer}` : '',

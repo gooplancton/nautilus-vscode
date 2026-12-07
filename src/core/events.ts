@@ -11,7 +11,8 @@ export type SessionEvent =
   | {
       type: 'quiz_answered';
       stepId: string;
-      blockIndex: number;
+      /** Index of the command in the step's `do`. */
+      command: number;
       question: string;
       kind: 'single' | 'multiple' | 'free';
       /** For choice quizzes: selected option texts. */
@@ -26,7 +27,8 @@ export type SessionEvent =
   | {
       type: 'exercise_submitted';
       stepId: string;
-      blockIndex: number;
+      /** Index of the command in the step's `do`. */
+      command: number;
       prompt: string;
       rubric?: string;
       solution?: string;

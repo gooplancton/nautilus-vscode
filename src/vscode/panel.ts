@@ -4,10 +4,15 @@ import { setPlayerColumn } from './columns';
 /** Messages from the webview. */
 export type PanelMessage =
   | { kind: 'ready' }
-  | { kind: 'nav'; target: 'next' | 'prev' | number | string }
+  | { kind: 'nav'; target: 'next' | 'prev' | number }
+  /** Jump to a transcript row and play on from there. */
+  | { kind: 'seek'; i: number }
+  /** Play (from the start when the step is done). */
+  | { kind: 'play' }
+  /** Run a discussion entry's commands again. */
+  | { kind: 'showAside'; entry: number }
   | { kind: 'open'; path?: string }
-  | { kind: 'reveal'; block: number; target: number }
-  | { kind: 'speak'; block?: number }
+  | { kind: 'speak' }
   | { kind: 'stopSpeaking' }
   | { kind: 'quiz'; block: number; selected?: number[]; text?: string }
   | { kind: 'submitExercise'; block: number; note?: string }
@@ -34,14 +39,8 @@ export type PanelMessage =
   | { kind: 'revertStep'; comment?: string }
   | { kind: 'openDiff'; stepId: string; path: string }
   | { kind: 'copyPr' }
-  | { kind: 'hop'; block: number; hop: number }
-  | { kind: 'nextHop'; block: number }
-  | { kind: 'prevHop'; block: number }
   | { kind: 'toggleSpotlight' }
-  | { kind: 'playTrace'; block: number }
-  | { kind: 'diffFocus'; block: number; focus: number }
   | { kind: 'diagramNode'; block: number; node: string }
-  | { kind: 'openRangeDiff'; block: number; path: string }
   | { kind: 'checkoutPin' }
   | { kind: 'returnFromPin' }
   | { kind: 'fetchPin' }

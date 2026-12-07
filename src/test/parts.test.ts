@@ -54,9 +54,9 @@ test('view model: header numbers, part-start banner, pip boundaries, detours', (
 });
 
 test('schema round-trip keeps `part`', () => {
-  const wt = parseWalkthrough({ title: 't', steps: [{ id: 'a', title: 'A', part: 'Basics', blocks: [] }, { title: 'B', blocks: [] }] });
+  const wt = parseWalkthrough({ title: 't', steps: [{ id: 'a', title: 'A', part: 'Basics', do: [] }, { title: 'B', do: [] }] });
   const saved = JSON.parse(JSON.stringify(serializeWalkthrough(wt)));
   assert.equal(saved.steps[0].part, 'Basics');
   assert.equal(parseWalkthrough(saved).steps[0].part, 'Basics');
-  assert.throws(() => parseWalkthrough({ title: 't', steps: [{ title: 'A', part: '', blocks: [] }] }));
+  assert.throws(() => parseWalkthrough({ title: 't', steps: [{ title: 'A', part: '', do: [] }] }));
 });

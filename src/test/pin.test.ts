@@ -15,23 +15,23 @@ const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
 
 test('commit/branch round-trip through the schema; bad hashes are rejected', () => {
-  const wt = parseWalkthrough({ title: 'T', commit: A, branch: 'main', steps: [{ title: 's', blocks: [] }] });
+  const wt = parseWalkthrough({ title: 'T', commit: A, branch: 'main', steps: [{ title: 's', do: [] }] });
   const out = serializeWalkthrough(wt);
   assert.equal(out.commit, A);
   assert.equal(out.branch, 'main');
   assert.throws(() => parseWalkthrough({ title: 'T', commit: 'HEAD', steps: [] }), /commit hash/);
 });
 
-test('walkthroughPaths collects every path the blocks point at', () => {
+test('walkthroughPaths collects every path the commands point at', () => {
   const wt = parseWalkthrough({
     title: 'T',
     steps: [
-      { title: 'a', blocks: [{ type: 'spotlight', at: { path: './src/a.ts', symbol: 'f' } }] },
+      { title: 'a', do: [{ open: { path: './src/a.ts', symbol: 'f' } }] },
       {
         title: 'b',
-        blocks: [
-          { type: 'trace', hops: [{ at: { path: 'src/b.ts', lines: [1, 2] } }, { at: { path: 'src/a.ts', lines: [3, 4] } }] },
-          { type: 'narrate', lines: [{ say: 'x', at: { path: 'src/c.ts', lines: [1, 1] } }] },
+        do: [
+          { trace: { hops: [{ at: { path: 'src/b.ts', lines: [1, 2] } }, { at: { path: 'src/a.ts', lines: [3, 4] } }] } },
+          { say: 'x', at: { path: 'src/c.ts', lines: [1, 1] } },
         ],
       },
     ],

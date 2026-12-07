@@ -12,7 +12,7 @@ const saved: Record<string, unknown> = {};
 const host: McpHost = {
   session,
   async loadFromPath(p) {
-    const wt = parseWalkthrough({ title: `from ${p}`, steps: [{ id: 's1', title: 'one', blocks: [] }] });
+    const wt = parseWalkthrough({ title: `from ${p}`, steps: [{ id: 's1', title: 'one', do: [] }] });
     session.load(wt, { filePath: p, origin: 'agent' });
     return wt;
   },
@@ -77,8 +77,8 @@ test('load inline, navigate, edit, save', async () => {
     walkthrough: {
       title: 'Inline',
       steps: [
-        { id: 'a', title: 'A', blocks: [{ type: 'narrate', text: 'hi' }] },
-        { id: 'b', title: 'B', blocks: [{ type: 'spotlight', at: { path: 'src/x.ts', symbol: 'foo' } }] },
+        { id: 'a', title: 'A', do: [{ say: 'hi' }] },
+        { id: 'b', title: 'B', do: [{ open: { path: 'src/x.ts', symbol: 'foo' } }] },
       ],
     },
     savePath: 'inline.walkthrough.json',
@@ -87,11 +87,11 @@ test('load inline, navigate, edit, save', async () => {
   assert.equal(st.currentIndex, 1);
   assert.ok(saved['inline.walkthrough.json']);
 
-  const bad = await call('load_walkthrough', { walkthrough: { title: 'x', steps: [{ title: 'y', blocks: [{ type: 'bogus' }] }] } });
+  const bad = await call('load_walkthrough', { walkthrough: { title: 'x', steps: [{ title: 'y', do: [{ bogus: true }] }] } });
   assert.ok(bad.error, 'invalid walkthrough rejected');
   assert.equal(session.walkthrough!.title, 'Inline', 'previous walkthrough kept');
 
-  const up = await call('upsert_step', { step: { id: 'c', title: 'C', blocks: [] }, position: 'after_current', go: true });
+  const up = await call('upsert_step', { step: { id: 'c', title: 'C', do: [] }, position: 'after_current', go: true });
   assert.deepEqual([up.index, up.replaced, up.currentIndex], [2, false, 2]);
   assert.equal((await call('goto_step', { step: 'first' })).id, 'a');
   assert.ok((await call('goto_step', { step: 99 })).error);
@@ -107,7 +107,7 @@ test('long-poll receives learner events; agent grades them', async () => {
   await call('load_walkthrough', {
     walkthrough: {
       title: 'Ex',
-      steps: [{ id: 'e', title: 'E', blocks: [{ type: 'exercise', prompt: 'add a check', rubric: 'must null-check' }] }],
+      steps: [{ id: 'e', title: 'E', do: [{ exercise: { prompt: 'add a check', rubric: 'must null-check' } }] }],
     },
   });
   const waiting = call('wait_for_event', { timeoutSeconds: 10 });
@@ -120,7 +120,7 @@ test('long-poll receives learner events; agent grades them', async () => {
   assert.equal(events[0].rubric, 'must null-check');
   assert.equal(events[0].diff, '+ if (!x) return;');
 
-  await call('grade_exercise', { stepId: 'e', blockIndex: 0, passed: true, feedback: 'Good' });
+  await call('grade_exercise', { stepId: 'e', command: 0, passed: true, feedback: 'Good' });
   assert.equal(session.exerciseProgress('e', 0).status, 'passed');
 
   const empty = await call('wait_for_event', { timeoutSeconds: 0 });
@@ -132,11 +132,12 @@ test('present and answer_question', async () => {
   const { events } = await call('wait_for_event', { timeoutSeconds: 1 });
   assert.equal(events[0].questionId, q.id);
   await call('answer_question', { questionId: q.id, answer: 'It foos.' });
-  const p = await call('present', { title: 'Look here', blocks: [{ type: 'spotlight', at: { path: 'a.ts', lines: [1, 3] } }] });
-  assert.equal(session.currentStep!.id, p.id);
+  const p = await call('present', { text: 'Look here', do: [{ open: { path: 'a.ts', lines: [1, 3] } }] });
+  assert.equal(p.step, session.currentStep!.id);
   assert.equal(session.questions[0].answer, 'It foos.');
-  const badBlocks = await call('present', { blocks: [{ type: 'spotlight' }] });
-  assert.ok(badBlocks.error);
+  assert.deepEqual(session.currentStep!.discussion?.map((d) => d.from), ['you', 'agent', 'agent']);
+  const bad = await call('present', { do: [{ open: { symbol: 'x' } }] });
+  assert.ok(bad.error);
 });
 
 test('bearer token is enforced when configured', async () => {

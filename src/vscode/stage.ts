@@ -1,0 +1,300 @@
+/**
+ * Renders a player Scene in VS Code: opens the target (a file, a file at a
+ * commit, or a diff), resolves the highlights' anchors (on either side of a
+ * diff, with the matching lines lit on the other side), and decorates.
+ */
+import * as vscode from 'vscode';
+import { Anchor, Focus, HighlightColor } from '../core/schema';
+import { Scene, SceneHighlight, Target } from '../core/player';
+import { mapRange } from '../core/linehistory';
+import { ChangeSet, GitCheckpoints, ResolvedRange } from '../task/checkpoints';
+import { ResolvedLocation, linesAt, resolveLocation, toUri } from './anchors';
+import { checkpointUri } from './changes';
+import { codeColumn } from './columns';
+import { Spotlight } from './spotlight';
+
+/** A target, resolved to documents. */
+export interface ShownTarget {
+  key: string;
+  target: Target;
+  path: string;
+  /** The document a plain file/commit target shows, or a diff's new side. */
+  uri: vscode.Uri;
+  diff?: { range: ResolvedRange; left: vscode.Uri; right: vscode.Uri; status?: string; patch?: string; files: ChangeSet['files'] };
+  label: string;
+}
+
+export interface ResolvedHighlight {
+  h: SceneHighlight;
+  loc?: ResolvedLocation;
+  other?: ResolvedLocation;
+  error?: string;
+}
+
+export class Stage {
+  private ranges = new Map<string, Promise<ResolvedRange>>();
+  private diffs = new Map<string, Promise<ChangeSet>>();
+  private token = 0;
+  /** The target on screen, and what is lit. */
+  shown?: ShownTarget;
+  lit: ResolvedHighlight[] = [];
+  /** Problems resolving the current scene (shown in the panel). */
+  problems: string[] = [];
+  private shownKey?: string;
+  private revealedKey?: string;
+
+  constructor(
+    private readonly spotlight: Spotlight,
+    private readonly checkpoints: () => GitCheckpoints | undefined,
+    private readonly log: (m: string) => void,
+  ) {}
+
+  /** Forget cached git data (new walkthrough, or HEAD moved). */
+  reset(): void {
+    this.ranges.clear();
+    this.diffs.clear();
+    this.shown = undefined;
+    this.shownKey = undefined;
+    this.revealedKey = undefined;
+    this.lit = [];
+    this.problems = [];
+    this.spotlight.clear();
+  }
+
+  /** A new step: the next render re-opens its target even if it's the same file. */
+  newStep(): void {
+    this.shownKey = undefined;
+    this.revealedKey = undefined;
+  }
+
+  async render(scene: Scene): Promise<void> {
+    const token = ++this.token;
+    const problems: string[] = [];
+    let shown: ShownTarget | undefined;
+    if (scene.target) {
+      try {
+        shown = await this.resolveTarget(scene.target);
+      } catch (e) {
+        problems.push((e as Error).message);
+      }
+    }
+    const lit = await Promise.all(scene.highlights.map((h) => this.resolveHighlight(h)));
+    let reveal: ResolvedLocation | undefined;
+    if (scene.reveal) {
+      const r = scene.reveal;
+      const same = lit.find((x) => x.h.anchor === r.anchor);
+      reveal = same?.loc ?? (await this.resolveAnchor(r.anchor, r.side, r.target).catch(() => undefined));
+    }
+    if (token !== this.token) {
+      return;
+    }
+    for (const x of lit) {
+      if (x.error) {
+        problems.push(x.error);
+      }
+    }
+    this.problems = problems;
+    this.lit = lit;
+    this.shown = shown;
+
+    // Decorate.
+    this.spotlight.clear();
+    const items: { loc: ResolvedLocation; note?: string; color: HighlightColor }[] = [];
+    for (const x of lit) {
+      if (x.loc) {
+        items.push({ loc: x.loc, note: x.h.note, color: x.h.color });
+      }
+      if (x.other) {
+        items.push({ loc: x.other, color: x.h.color });
+      }
+    }
+    this.spotlight.highlight(items, scene.dim);
+    if (scene.dim !== undefined && shown) {
+      for (const uri of shown.diff ? [shown.diff.left, shown.diff.right] : [shown.uri]) {
+        this.spotlight.dimFile(uri, scene.dim);
+      }
+    }
+
+    // Open the target (only when it changed), then scroll.
+    if (shown && shown.key !== this.shownKey) {
+      this.shownKey = shown.key;
+      this.revealedKey = undefined;
+      await this.open(shown, reveal);
+    }
+    const rkey = reveal && `${reveal.uri.toString()}#${reveal.range.start.line}`;
+    if (reveal && rkey !== this.revealedKey) {
+      this.revealedKey = rkey;
+      await this.scrollTo(reveal);
+    }
+  }
+
+  /** Resolve what a narration line points at, inside the current target. */
+  async resolveFocus(f: Focus): Promise<ResolvedLocation | undefined> {
+    const last = this.lit.at(-1);
+    const target = last?.h.target ?? this.shown?.target;
+    if (!target) {
+      return undefined;
+    }
+    const sideOf = f.side ?? last?.h.side;
+    const within = last?.loc && (!f.path || f.path === last.loc.location.path) && (!f.side || f.side === (last.h.side ?? 'new')) ? last.loc.range : undefined;
+    return this.resolveAnchor(f, sideOf, target, within).catch((e) => {
+      this.log(`Narration focus: ${(e as Error).message}`);
+      return undefined;
+    });
+  }
+
+  /** Where to look for identifiers mentioned in a sentence: what is lit. */
+  scopes(): ResolvedLocation[] {
+    return this.lit.flatMap((x) => (x.loc ? [x.loc] : []));
+  }
+
+  // ------------------------------------------------------------ resolving
+
+  private range(diff: string): Promise<ResolvedRange> {
+    let p = this.ranges.get(diff);
+    if (!p) {
+      const cp = this.checkpoints();
+      p = cp ? cp.resolveRange(diff) : Promise.reject(new Error('Diffs need a git repository.'));
+      this.ranges.set(diff, p);
+      p.catch(() => this.ranges.delete(diff));
+    }
+    return p;
+  }
+
+  private changes(diff: string, path?: string): Promise<ChangeSet> {
+    const key = `${diff}\u0000${path ?? ''}`;
+    let p = this.diffs.get(key);
+    if (!p) {
+      p = this.range(diff).then((r) => this.checkpoints()!.diff(r.from, r.to, path ? [path] : undefined));
+      this.diffs.set(key, p);
+      p.catch(() => this.diffs.delete(key));
+    }
+    return p;
+  }
+
+  async resolveTarget(t: Target): Promise<ShownTarget> {
+    if (t.diff) {
+      const range = await this.range(t.diff);
+      let path = t.path;
+      let d = await this.changes(t.diff, path);
+      if (!path) {
+        const first = d.files.find((f) => f.status !== 'deleted') ?? d.files[0];
+        if (!first) {
+          throw new Error(`No changes in ${t.diff}.`);
+        }
+        path = first.path;
+        d = await this.changes(t.diff, path);
+      }
+      const file = d.files.find((f) => f.path === path);
+      const left = sideUri(range, 'old', path);
+      const right = sideUri(range, 'new', path);
+      return {
+        key: `diff:${t.diff}:${path}`,
+        target: { diff: t.diff, path },
+        path,
+        uri: right,
+        diff: { range, left, right, status: file?.status, patch: d.perFile[path], files: d.files },
+        label: `${path} (${range.label})`,
+      };
+    }
+    if (!t.path) {
+      throw new Error('Nothing to open: give a path or a diff.');
+    }
+    if (t.commit) {
+      return { key: `commit:${t.commit}:${t.path}`, target: t, path: t.path, uri: checkpointUri(t.commit, t.path), label: `${t.path} @ ${t.commit.slice(0, 7)}` };
+    }
+    return { key: `file:${t.path}`, target: t, path: t.path, uri: toUri(t.path), label: t.path };
+  }
+
+  private async resolveHighlight(h: SceneHighlight): Promise<ResolvedHighlight> {
+    try {
+      const target = await this.resolveTarget(h.anchor.path && !h.target.diff ? { ...h.target, path: h.anchor.path } : h.target);
+      const side = h.side ?? 'new';
+      const loc = await this.anchorIn(h.anchor, side, target);
+      let other: ResolvedLocation | undefined;
+      if (target.diff) {
+        const lines: [number, number] = [loc.range.start.line + 1, loc.range.end.line + 1];
+        const m = mapRange(target.diff.patch, side, lines);
+        const otherSide = side === 'old' ? 'new' : 'old';
+        const exists = !(otherSide === 'new' && target.diff.status === 'deleted') && !(otherSide === 'old' && target.diff.status === 'added');
+        if (m.range && exists) {
+          other = linesAt(otherSide === 'old' ? target.diff.left : target.diff.right, target.path, m.range);
+        }
+      }
+      if (loc.warning) {
+        this.log(`${describe(h.anchor, target.path)}: ${loc.warning}`);
+      }
+      return { h, loc, other };
+    } catch (e) {
+      const msg = `${describe(h.anchor, h.anchor.path ?? h.target.path ?? '?')}: ${(e as Error).message}`;
+      this.log(msg);
+      return { h, error: msg };
+    }
+  }
+
+  private async resolveAnchor(a: Anchor, side: 'old' | 'new' | undefined, t: Target, within?: vscode.Range): Promise<ResolvedLocation> {
+    const target = await this.resolveTarget(a.path && !t.diff ? { ...t, path: a.path } : t);
+    return this.anchorIn(a, side ?? 'new', target, within);
+  }
+
+  private async anchorIn(a: Anchor, side: 'old' | 'new', target: ShownTarget, within?: vscode.Range): Promise<ResolvedLocation> {
+    const path = a.path ?? target.path;
+    if (target.diff) {
+      if (side === 'new' && target.diff.status === 'deleted') {
+        throw new Error('the file is deleted in this change: use "side": "old"');
+      }
+      if (side === 'old' && target.diff.status === 'added') {
+        throw new Error('the file is new in this change: it has no "old" side');
+      }
+      const uri = path === target.path ? (side === 'old' ? target.diff.left : target.diff.right) : sideUri(target.diff.range, side, path);
+      return resolveLocation({ ...a, path }, within, uri);
+    }
+    return resolveLocation({ ...a, path }, within, path === target.path ? target.uri : undefined);
+  }
+
+  // ------------------------------------------------------------- showing
+
+  private async open(t: ShownTarget, reveal?: ResolvedLocation): Promise<void> {
+    const line = reveal ? reveal.range.start.line : 0;
+    const opts: vscode.TextDocumentShowOptions = { preview: true, preserveFocus: true, viewColumn: codeColumn(), selection: new vscode.Range(line, 0, line, 0) };
+    try {
+      if (t.diff) {
+        if (t.diff.status === 'deleted') {
+          await vscode.window.showTextDocument(t.diff.left, opts);
+        } else {
+          // The selection only applies to the new side; an old-side reveal scrolls after.
+          const sel = reveal && reveal.uri.toString() === t.diff.right.toString() ? opts : { ...opts, selection: undefined };
+          await vscode.commands.executeCommand('vscode.diff', t.diff.left, t.diff.right, t.label, sel);
+        }
+      } else {
+        await vscode.window.showTextDocument(t.uri, { ...opts, preview: t.uri.scheme !== 'file' });
+      }
+    } catch (e) {
+      this.problems.push(`Couldn't open ${t.label}: ${(e as Error).message}`);
+    }
+  }
+
+  private async scrollTo(loc: ResolvedLocation): Promise<void> {
+    const editors = vscode.window.visibleTextEditors.filter((e) => e.document.uri.toString() === loc.uri.toString());
+    if (!editors.length) {
+      // Not on screen (e.g. a highlight in another file): show it.
+      await this.spotlight.reveal(loc);
+      return;
+    }
+    for (const e of editors) {
+      const lines = loc.range.end.line - loc.range.start.line;
+      const visible = e.visibleRanges[0];
+      const fits = visible ? lines < visible.end.line - visible.start.line - 2 : true;
+      e.revealRange(loc.range, fits ? vscode.TextEditorRevealType.InCenter : vscode.TextEditorRevealType.AtTop);
+    }
+  }
+}
+
+/** A file on one side of a resolved range: the old commit, or the new one (the working tree when the range ends there). */
+export function sideUri(range: ResolvedRange, side: 'old' | 'new', path: string): vscode.Uri {
+  return side === 'old' ? checkpointUri(range.from, path) : range.to ? checkpointUri(range.to, path) : toUri(path);
+}
+
+function describe(a: Anchor, path: string): string {
+  return `${path}${a.symbol ? ` › ${a.symbol}` : a.match ? ` "${a.match.slice(0, 40)}"` : a.lines ? `:${a.lines[0]}-${a.lines[1]}` : ''}`;
+}

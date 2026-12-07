@@ -4,7 +4,7 @@
  */
 
 /** Workspace-relative files a walkthrough points at (every `path` in its blocks). */
-export function walkthroughPaths(wt: { steps: { blocks: unknown[] }[] }): string[] {
+export function walkthroughPaths(wt: { steps: { do: unknown[] }[] }): string[] {
   const out = new Set<string>();
   const visit = (v: unknown): void => {
     if (Array.isArray(v)) {
@@ -19,7 +19,7 @@ export function walkthroughPaths(wt: { steps: { blocks: unknown[] }[] }): string
       }
     }
   };
-  wt.steps.forEach((s) => visit(s.blocks));
+  wt.steps.forEach((s) => visit(s.do));
   return [...out].sort();
 }
 

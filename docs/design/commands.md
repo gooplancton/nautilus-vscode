@@ -1,6 +1,6 @@
 # Design: steps as commands (schema v2)
 
-Status: **proposal**, for review before implementation.
+Status: **accepted**, decisions folded in (see "Decisions" at the end).
 
 ## Why
 
@@ -11,7 +11,7 @@ In v1 a step is a set of blocks that are all rendered at once. Their behavior in
 - A lot of code decides who opens the editor: spotlight vs. diff vs. history (`reveal ??=`, `diffOpened()`), "path defaults to the spotlighted file", and the reading cursor's "primary spot".
 - The agent can't control order or timing: "show this file, say a sentence, now light up this part, now open that other file" isn't expressible.
 
-In v2 a step's content is a **sequence of commands executed in order**. The panel **reveals content as it plays**. Trace, history and narrate stay as **shorthands** that expand into commands.
+In v2 a step's content is a **sequence of commands executed in order**. The panel **reveals content as it plays**. Trace and history stay as **shorthands** that expand into commands. v1 walkthroughs are not supported: agents rewrite them.
 
 ## Non-goals
 
@@ -25,6 +25,7 @@ In v2 a step's content is a **sequence of commands executed in order**. The pane
   "version": 2,
   "title": "Upload retries",
   "commit": "…", "branch": "main",
+  "reached": { "step": "fixed-sleep", "command": 4 },
   "steps": [
     {
       "id": "fixed-sleep", "title": "The fixed sleep goes", "part": "Retries",
@@ -38,6 +39,10 @@ In v2 a step's content is a **sequence of commands executed in order**. The pane
         { "open": { "path": "src/backoff.ts", "symbol": "backoff" }, "dim": 0.3 },
         { "say": "Here is the backoff itself." },
         { "quiz": { "question": "What happens on the fourth failure?", "options": [ … ] } }
+      ],
+      "discussion": [
+        { "from": "you", "text": "Why 250 ms?" },
+        { "from": "agent", "text": "It matches the gateway's retry window…", "do": [ { "highlight": { "match": "250" } }, { "say": "Two hundred fifty milliseconds is the gateway's window." } ] }
       ]
     }
   ]
@@ -59,9 +64,11 @@ Commands fall into three kinds, which matters for playback (see "Execution"):
 | Command | Fields | Effect |
 |---|---|---|
 | `open` | `path` + anchor (`symbol` / `match` / `endMatch` / `lines`), **or** `commit` + `path` (the file at that commit, read-only), **or** `diff` (a range, as in v1: `"abc123"`, `"A..B"`, `"main...feature"`, `"worktree"`) + `path?`; `dim?` | Opens the file (or diff) in the code column and makes it the **current target** (below). With an anchor, it reveals and spotlights that range: the shorthand for `open` followed by `highlight` with `dim`. With `dim`, the rest of the file is dimmed. Opening something else clears the previous file's highlights unless they have an `id`. |
-| `highlight` | anchor (`path?` defaults to the current target), `side?` (`"old"`/`"new"`, in a diff), `color?`, `note?`, `id?`, `dim?` | Lights up a range. `color` is a named theme-aware color: `focus` (default), `added`, `removed`, `warning`, `info`. Without `id`, a highlight lasts until the next `highlight` or `open` (a moving spotlight). With `id`, it stays until `clear`ed or the step ends, so several can be on screen at once in different colors. `dim` dims everything else in the file. In a diff, the matching lines on the other side are lit too (as with v1 diff focus). |
+| `highlight` | anchor (`path?` defaults to the current target), `side?` (`"old"`/`"new"`, in a diff), `color?`, `note?`, `id?`, `dim?` | Lights up a range. `color` is one of five named theme-aware colors: `focus` (default), `added`, `removed`, `warning`, `info`. Without `id`, a highlight lasts until the next `highlight` or `open` (a moving spotlight). With `id`, it stays until `clear`ed or the step ends, so several can be on screen at once in different colors. `dim` dims everything else in the file. In a diff, the matching lines on the other side are lit too (as with v1 diff focus). |
 | `clear` | `id?` | Removes one named highlight, or all highlights and dimming. |
 | `scroll` | anchor | Scrolls to a range without highlighting it. |
+
+**Narration style.** Long narration is split into short `say`s, each preceded by the `highlight` of what it talks about: the code moves with the voice. A paragraph of four sentences becomes four highlight/say pairs.
 
 **Current target.** The last `open` sets which file (and diff side) later commands default to, so a `highlight` usually needs only a `match`. This replaces v1's "path defaults to the spotlighted file". An explicit `path` is always allowed.
 
@@ -69,7 +76,7 @@ Commands fall into three kinds, which matters for playback (see "Execution"):
 
 | Command | Fields | Effect |
 |---|---|---|
-| `say` | `say`, `show?`, `at?` | Speaks one sentence (same rules as v1 narration lines) and appends its `show` text to the panel. `at` is shorthand for following along *within* the sentence: a temporary highlight while it's spoken, cleared after it. With the voice off, the text appears and playback continues after a reading-time delay (setting; default ~60 ms per character, 1.5 s minimum). |
+| `say` | `say`, `show?`, `at?`, `nodes?` | Speaks **one or two sentences** (same rules as v1 narration lines; longer text is flagged when the walkthrough is loaded) and appends its `show` text to the panel. `at` is shorthand for following along *within* the sentence: a temporary highlight while it's spoken, cleared after it. With the voice off, the text appears and playback continues after a reading-time delay (setting; default ~60 ms per character, 1.5 s minimum). |
 | `wait` | `ms` | Waits, for pacing (rarely needed). |
 
 ### Interactive (each also pauses)
@@ -89,10 +96,8 @@ Commands fall into three kinds, which matters for playback (see "Execution"):
 
 | Shorthand | Expands to |
 |---|---|
-| `narrate` (`lines` or `text`, as v1) | One `say` per line (with each line's `at` and `nodes`), and a paragraph break where `paragraph: true`. |
 | `trace` (as v1) | For each hop: `open` the hop with `dim: 0.3` and a "2/5" note, then `say` its narration, then `pause` ("Next hop ›"), except after the last hop. With `autoplay: true`, no pauses. |
 | `history` (as v1) | For each revision: `open` that commit's diff of the snippet, `highlight` the snippet on both sides with dimming, `say` the narration, then `pause` ("Next revision ›"). A revision without `commit` opens the file today. Needs git, so it expands when the step starts (asynchronously). |
-| `spotlight` / `highlight` (v1 shapes) | `open` + `highlight` with `dim` / several `highlight`s with `id`s. Kept so v1 walkthroughs and agent habits keep working. |
 
 The panel labels expanded commands with their shorthand ("Trace · From the handler to the DB", "Hop 2/5"), so they look as they do today.
 
@@ -120,23 +125,30 @@ Scene commands are deterministic, so replay rebuilds exactly the right editor st
 
 ## The panel: revealed as it plays
 
-- The step body is a **transcript**: each `say` appends its sentence (in paragraphs), and markdown, diagrams, quizzes, exercises, decisions and run buttons appear when reached. The current sentence is highlighted while spoken (today's caption behavior).
-- Scene commands don't print text. They show as small inline chips ("📂 upload.ts", "◎ highlight", "± diff main...HEAD"). Clicking a chip **seeks** there: the editor returns to that moment and playback continues from it.
-- Past interactive commands stay in the transcript, in their answered state.
-- **Coming back to a step** you've already seen (Back from the next step, the outline, or reopening the walkthrough): it opens **fully revealed at its end**, with a "↺ Replay step" button. Seeing it again with Back would otherwise mean replaying from the start. Entering a step forward starts it from the beginning.
-- **Revealing is per session**: the furthest position reached in each step is kept in memory (and in workspaceState with the other progress), so a step you've finished stays revealed.
-- Step completion (for "Next ›" vs "Skip ›", and progress pips): a step is complete when playback reached its end and its quizzes/exercises are done.
+- The step body is a **transcript**: each `say` appends its sentence, and markdown, diagrams, quizzes, exercises, decisions and run buttons appear when reached. The sentence being spoken is highlighted.
+- Scene commands don't print text. An `open` shows as a small file chip ("📂 upload.ts", "± main...HEAD · upload.ts"); a `highlight` shows as a ◎ marker before the sentence that follows it. Clicking either **seeks** there.
+- **`reached`** (walkthrough field, `{ step, command }`): the furthest point the learner has played. It only grows. Everything before it stays revealed, even after going back; everything after it is hidden. Main-path steps after `reached.step` are hidden in the outline and the step pips (shown as locked, without titles). Inside `reached.step`, commands are revealed up to `reached.command`. Going back to an earlier step shows it fully revealed with a "↺ Replay step" button; going forward past the reached point reveals as it plays. `reached` is written to the walkthrough file as the learner progresses (only that field is updated in the file), so it survives reloads. Detour steps track how far they were played in memory only.
+- Step completion (for "Next ›" vs "Skip ›"): playback reached the end of the step and its quizzes/exercises are done.
+
+### Discussion
+
+Each step has a **discussion**, separate from `do`: the learner's questions about the step and the agent's answers, in order. The "Ask" box sits under it.
+
+- A question is appended as `{ from: "you", text }` and sent to the agent (`user_question`, as today).
+- The agent answers with `answer_question { questionId, text, do? }`. The answer is appended as `{ from: "agent", text, do }`, and its commands run immediately: the agent can highlight code, open a diff and say a sentence while answering. A "▶ Show" button on the entry replays them later.
+- `present { text?, do }` appends an agent entry without a question (an unprompted aside). Discussion commands are limited to scene commands and `say`. Anything interactive (a quiz, an exercise) goes in a detour (`add_detour`).
+- Discussions are saved in the walkthrough file with `reached`, so the Q&A stays with the step.
 
 ## Addressing and progress
 
 Quiz and exercise progress is keyed today by `stepId/blockIndex`. In v2 it's keyed by **top-level command index** (`stepId/3`), or by `stepId/<id>` when the command has an `id`. Expansion happens inside a top-level command (a trace's hops, a history's revisions), so it never shifts these keys. Interactive commands can't appear inside shorthands, so they're always top-level.
 
-Events (`quiz_answered`, `exercise_submitted`, …) rename `blockIndex` to `command` (the same top-level index). `get_state` reports `position: { step, command, beat, beats }`.
+Events (`quiz_answered`, `exercise_submitted`, …) rename `blockIndex` to `command` (the same top-level index). `get_state` reports `position: { step, command, beat, beats }` and `reached`.
 
 ## MCP and agents
 
-- `upsert_step`, `add_detour`, `begin_step`, `present_change`, `finish_task`: take `do` (commands) instead of `blocks`. During the transition both are accepted, and `blocks` is converted.
-- `present`: becomes the live command channel. It takes commands and runs them **in the current step's context** without creating a detour: "highlight this, say that" while answering a question. Its output is appended to the transcript, marked as a live aside. If the commands include interactive ones, it still creates a one-step detour, as today.
+- `upsert_step`, `add_detour`, `begin_step`, `present_change`, `finish_task`: take `do` (commands) instead of `blocks`.
+- `answer_question` takes `do?`; `present` appends an agent entry to the current step's discussion (see "Discussion").
 - `goto_step` gains `command?` (seek inside a step).
 - `snippet_history`, `explore_calls`: unchanged. They produce material for the shorthands.
 - Skills: the walkthrough skill's "Blocks" section becomes "Commands", with a worked example of a step written as a script. The guidance on transitions, signposting, `say`/`show` and PR order carries over unchanged. The main new guidance: put a `pause` wherever the learner should look before moving on (usually every 2–4 sentences, and before switching files), and use `id`s only for highlights that must stay while you talk about something else.
@@ -145,25 +157,13 @@ Events (`quiz_answered`, `exercise_submitted`, …) rename `blockIndex` to `comm
 
 The status flow (planned → agent working → awaiting review → done, etc.) remains step data in `task`. Only the content becomes commands:
 
-- New interactive command **`review_change`**: opens the step's change, lights it up as today (the green change lines plus the auto-spotlight), and shows the approve / request changes / revert controls. `present_change` appends it automatically after the agent's commands.
-- The plan step: `propose_plan` builds `narrate` + touchpoint `highlight`s (with `dim: 0.3`) + `decision`s, as today but as commands.
+- The change review stays task UI, as today: when a step's change is live and the step's commands leave nothing highlighted, the change is spotlighted, and the approve / request changes / revert controls are in the task section.
+- The plan step: `propose_plan` builds `say`s + touchpoint `highlight`s (with `dim: 0.3`) + `decision`s.
 - The task panel parts (step list, thread, PR description) aren't step content and don't change.
 
-## Converting v1
+## No v1
 
-Walkthroughs without `version: 2` are converted at load time, so the player has a single engine. Saving writes v2. The converter is a pure function in `src/core` with unit tests, and every v1 test walkthrough goes through it.
-
-| v1 block | v2 commands |
-|---|---|
-| `narrate` | `narrate` shorthand (unchanged) |
-| `markdown`, `diagram`, `quiz`, `exercise`, `decision` | same, as commands |
-| `command` | `run` |
-| `spotlight` | `open` with the first location's anchor and `dim`; `highlight` with an `id` for the others; `note` on the first |
-| `highlight` | one `highlight` with an `id` per target (+ `dim` if set); the first one is `open`ed if `reveal !== false` |
-| `diff` | `open { diff, path: first focus or first file }` + `highlight` per focus (`side`, `note`, with `id`s). The file list and hunk previews become a panel item, as today |
-| `trace`, `history` | unchanged (shorthands) |
-
-**Ordering:** v1 applied every scene block before narration started, so the converter emits a step's scene commands first (spotlight, highlight, diff, in block order), then the rest in their original order. That reproduces today's behavior exactly. A v1 step has no pauses except inside traces and histories, which matches today too.
+v1 walkthroughs (with `blocks`) fail validation with a message saying they need rewriting as commands. The agent rewrites them using the skill.
 
 ## What gets simpler
 
@@ -173,26 +173,25 @@ Walkthroughs without `version: 2` are converted at load time, so the player has 
 
 ## Risks
 
-- **Size.** This touches the player, panel, schema, MCP tools, both skills and most tests. It's the largest change so far. The converter keeps old walkthroughs working throughout.
+- **Size.** This touches the player, panel, schema, MCP tools, both skills and most tests. It's the largest change so far.
 - **Seeking in long steps** replays all earlier commands. That's cheap for scene commands, but each `open` resolves anchors. Mitigation: cache resolved anchors per step, which already happens for narration focus.
 - **Async expansion** (`history` needs git) delays the start of a step slightly. Expansion is cached per step and done in prefetch for the next step.
 - **Pauses are new for agents.** Too few and steps run on; too many and they feel choppy. The skill needs good guidance, and the review of agent-written walkthroughs should check pause placement.
 
 ## Implementation plan
 
-1. **Schema v2 + converter** (`src/core/commands.ts`): zod schemas for commands, `expand(step, ctx)` for the shorthands, `fromV1(walkthrough)`. Unit tests: every v1 block shape, ordering, keys.
-2. **Interpreter** (`src/core/player.ts`, vscode-free): the `(step, position)` state machine with beats, seek-by-replay and cancellation. It drives an `Effects` interface (open, highlight, clear, say, render), so it's testable with a fake. Tests: play, pause, Next/Back across beats and steps, seek, cancel mid-`say`, voice off.
-3. **VS Code effects**: open/diff/highlight with named colors (theme-aware decoration types per color), current target, side mapping (reusing `mapRange`).
-4. **Panel**: the transcript with reveal, chips with seek, fully-revealed revisit + Replay, beat-aware nav labels. Playwright tests.
-5. **MCP + session**: `do` everywhere, `present` as the live channel, `goto_step { command }`, event field rename, `get_state` position.
-6. **Guided tasks**: `review_change`, and plan/build/wrap-up content as commands.
-7. **Skills + README + guide text**, then a real-VS-Code run of a v1 walkthrough (converted) and a new v2 one.
+1. **Schema v2** (`src/core/schema.ts`): commands, shorthands, `reached`, `discussion`; lint warnings (long `say`s).
+2. **Interpreter** (`src/core/player.ts`, vscode-free): expansion, the scene fold, beats, seek-by-replay, reached, cancellation, driving an `Effects` interface. Unit tests with a fake.
+3. **VS Code effects**: render a scene (open/diff/commit targets, named colors, dimming, side mapping), say with TTS or a reading delay, the reading cursor.
+4. **Panel**: transcript with reveal, chips that seek, hidden future steps, Replay, discussion. Playwright tests.
+5. **Session, MCP, guided tasks** on commands; `reached` and discussion persisted to the file.
+6. **Skills, README, guide text, example**, then a run in real VS Code.
 
-Each phase leaves the extension working: phases 1–3 run v1 walkthroughs through the converter and the new interpreter, with the panel unchanged, before the reveal UI lands in phase 4.
+## Decisions
 
-## Open questions
-
-1. **Named colors.** Are `focus`, `added`, `removed`, `warning`, `info` enough, or do you want arbitrary colors too (risky across themes)?
-2. **Voice off.** Should playback pause after every `say` (click to continue) instead of a reading-time delay?
-3. **Revisiting a step:** fully revealed (proposed), or replay from the start?
-4. **`present` without a detour:** is a live aside appended to the current step's transcript what you want, or should agent asides stay visually separate (e.g. an indented "Agent" box)?
+1. Colors: the five named ones.
+2. Voice off: playback continues after a reading-time delay.
+3. `say` is one or two sentences; long narration is split into highlight/say pairs.
+4. Revisiting: a walkthrough-level `reached` position; everything before it stays revealed, everything after it is hidden.
+5. Questions: a per-step `discussion`, separate from `do`.
+6. No backwards compatibility with v1.

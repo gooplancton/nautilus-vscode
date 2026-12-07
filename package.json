@@ -489,7 +489,59 @@
           "description": "Where the walkthrough player opens. Also switchable any time with the ⧉ button in its header."
         }
       }
-    }
+    },
+    "colors": [
+      {
+        "id": "nautilus.highlight.focus",
+        "description": "Nautilus: background of focused code (highlight color \"focus\").",
+        "defaults": {
+          "dark": "editor.rangeHighlightBackground",
+          "light": "editor.rangeHighlightBackground",
+          "highContrast": "editor.rangeHighlightBackground",
+          "highContrastLight": "editor.rangeHighlightBackground"
+        }
+      },
+      {
+        "id": "nautilus.highlight.added",
+        "description": "Nautilus: highlight color \"added\".",
+        "defaults": {
+          "dark": "#4bb74a33",
+          "light": "#4bb74a2e",
+          "highContrast": "#4bb74a55",
+          "highContrastLight": "#4bb74a40"
+        }
+      },
+      {
+        "id": "nautilus.highlight.removed",
+        "description": "Nautilus: highlight color \"removed\".",
+        "defaults": {
+          "dark": "#f1484833",
+          "light": "#f148482e",
+          "highContrast": "#f1484855",
+          "highContrastLight": "#f1484840"
+        }
+      },
+      {
+        "id": "nautilus.highlight.warning",
+        "description": "Nautilus: highlight color \"warning\".",
+        "defaults": {
+          "dark": "#cca7003a",
+          "light": "#e5a50030",
+          "highContrast": "#cca70060",
+          "highContrastLight": "#e5a50045"
+        }
+      },
+      {
+        "id": "nautilus.highlight.info",
+        "description": "Nautilus: highlight color \"info\".",
+        "defaults": {
+          "dark": "#3794ff33",
+          "light": "#1a85ff26",
+          "highContrast": "#3794ff55",
+          "highContrastLight": "#1a85ff40"
+        }
+      }
+    ]
   },
   "scripts": {
     "build": "node scripts/build.mjs",

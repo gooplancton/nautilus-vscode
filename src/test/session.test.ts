@@ -7,16 +7,16 @@ export const sample = () =>
   parseWalkthrough({
     title: 'Sample',
     steps: [
-      { id: 'intro', title: 'Intro', blocks: [{ type: 'narrate', text: 'Hello `world`' }] },
+      { id: 'intro', title: 'Intro', do: [{ say: 'Hello world', show: 'Hello `world`' }] },
       {
         id: 'quiz',
         title: 'Quiz',
-        blocks: [
-          { type: 'quiz', question: 'Pick B', options: [{ text: 'A' }, { text: 'B', correct: true }] },
-          { type: 'quiz', kind: 'free', question: 'Why?', answer: 'Because' },
+        do: [
+          { quiz: { question: 'Pick B', options: [{ text: 'A' }, { text: 'B', correct: true }] } },
+          { quiz: { kind: 'free', question: 'Why?', answer: 'Because' } },
         ],
       },
-      { title: 'Exercise', blocks: [{ type: 'exercise', prompt: 'Do it', hints: ['h1', 'h2'], solution: 'sol' }] },
+      { title: 'Exercise', do: [{ exercise: { prompt: 'Do it', hints: ['h1', 'h2'], solution: 'sol' } }] },
     ],
   });
 
@@ -24,9 +24,9 @@ test('normalises missing and duplicate step ids', () => {
   const wt = parseWalkthrough({
     title: 't',
     steps: [
-      { id: 'a', title: '1', blocks: [] },
-      { id: 'a', title: '2', blocks: [] },
-      { title: '3', blocks: [] },
+      { id: 'a', title: '1', do: [] },
+      { id: 'a', title: '2', do: [] },
+      { title: '3', do: [] },
     ],
   });
   const ids = wt.steps.map((s) => s.id);
@@ -36,10 +36,10 @@ test('normalises missing and duplicate step ids', () => {
 
 test('validation errors are readable', () => {
   assert.throws(
-    () => parseWalkthrough({ title: 't', steps: [{ title: 'x', blocks: [{ type: 'spotlight' }] }] }),
-    (e: unknown) => e instanceof WalkthroughValidationError && /steps\[0\]\.blocks\[0\]\.at/.test((e as Error).message),
+    () => parseWalkthrough({ title: 't', steps: [{ title: 'x', do: [{ open: { symbol: 'f' } }] }] }),
+    (e: unknown) => e instanceof WalkthroughValidationError && /command 1 \(open\)/.test((e as Error).message),
   );
-  assert.throws(() => parseWalkthrough({ title: 't', steps: [{ title: 'x', blocks: [{ type: 'nope' }] }] }), WalkthroughValidationError);
+  assert.throws(() => parseWalkthrough({ title: 't', steps: [{ title: 'x', do: [{ nope: 1 }] }] }), WalkthroughValidationError);
 });
 
 test('navigation emits user events only for user actions', async () => {
@@ -67,6 +67,8 @@ test('choice quizzes are graded locally; free text awaits the agent', async () =
   assert.equal(free.status, 'awaiting-grade');
   assert.equal(s.isStepComplete(s.currentStep!), false);
   s.gradeQuiz('quiz', 1, true, 'Nice');
+  assert.equal(s.isStepComplete(s.currentStep!), false, 'not played to its end yet');
+  s.markRevealed(s.currentStep!, 2, true);
   assert.equal(s.isStepComplete(s.currentStep!), true);
   const evs = await s.events.wait(0);
   const last = evs.at(-1)!;
@@ -92,37 +94,40 @@ test('exercise flow: hints, submit, grade', () => {
   s.submitExercise(id, 0, '--- diff 2');
   s.gradeExercise(id, 0, true, 'great');
   assert.equal(s.exerciseProgress(id, 0).attempts, 2);
+  s.markRevealed(s.currentStep!, 1, true);
   assert.equal(s.isStepComplete(s.currentStep!), true);
 });
 
-test('upsert keeps the learner on their step; present adds ephemeral steps not saved', () => {
+test('upsert keeps the learner on their step; present is an aside in the discussion', () => {
   const s = new Session();
   s.load(sample(), { origin: 'agent', startAt: 1 });
   const kinds: string[] = [];
   s.onChange((k) => kinds.push(k));
 
-  s.upsertStep({ id: 'new', title: 'New', blocks: [] }, 'before_current');
+  s.upsertStep({ id: 'new', title: 'New', do: [] }, 'before_current');
   assert.equal(s.currentStep!.id, 'quiz');
   assert.equal(s.walkthrough!.steps[1].id, 'new');
 
-  s.upsertStep({ id: 'quiz', title: 'Quiz v2', blocks: [] });
+  s.upsertStep({ id: 'quiz', title: 'Quiz v2', do: [] });
   assert.equal(s.currentStep!.title, 'Quiz v2');
   assert.deepEqual(kinds, ['render', 'activate']); // replacing current re-activates
 
-  const live = s.present([{ type: 'markdown', text: 'hi' }], 'Answer');
-  assert.equal(s.currentStep!.id, live.id);
-  assert.equal(live.ephemeral, true);
+  const asides: string[] = [];
+  s.onDiscussion((id) => asides.push(id));
+  s.present('Look', [{ open: { path: 'a.ts', symbol: 'f' } }, { say: 'Here.' }]);
+  assert.equal(s.currentStep!.id, 'quiz', 'no new step');
+  assert.deepEqual(s.currentStep!.discussion?.map((d) => d.text), ['Look']);
+  assert.deepEqual(asides, ['quiz'], 'entries with commands run as an aside');
+  assert.throws(() => s.present('x', [{ pause: true }]), /isn't allowed here/);
+  assert.throws(() => s.present(undefined, undefined), /Give `text`/);
   const saved = serializeWalkthrough(s.walkthrough!);
-  assert.equal(saved.steps.some((x) => x.id === live.id), false);
   assert.equal(saved.steps.length, 4);
-
-  s.removeStep(live.id);
-  assert.equal(s.currentStep!.id, 'quiz');
+  assert.equal(saved.steps.find((x) => x.id === 'quiz')?.discussion?.length, 1, 'discussions are saved');
 });
 
 test('present works with nothing loaded', () => {
   const s = new Session();
-  s.present([{ type: 'narrate', text: 'hello' }]);
+  s.present(undefined, [{ say: 'hello' }]);
   assert.equal(s.walkthrough!.title, 'Live session');
   assert.equal(s.index, 0);
 });
@@ -150,4 +155,23 @@ test('wait() blocks until an event arrives, and times out empty', async () => {
   assert.equal(evs.length, 1);
   assert.deepEqual(listening, [true, false]);
   assert.deepEqual(await s.events.wait(10), []);
+});
+
+test('reached: later steps are hidden; earlier ones stay revealed when going back', () => {
+  const s = new Session();
+  const wt = sample();
+  s.load(wt, { origin: 'user' });
+  assert.deepEqual(wt.steps.map((_, i) => s.isHidden(i)), [false, true, true]);
+  assert.equal(s.revealedIn(wt.steps[0]), 0);
+  s.markRevealed(wt.steps[0], 1, true);
+  assert.deepEqual(s.reached, { step: 'intro', command: 1 });
+  s.goto('next', 'user');
+  assert.deepEqual(s.reached, { step: 'quiz', command: 0 });
+  assert.equal(s.isHidden(1), false);
+  assert.equal(s.revealedIn(wt.steps[0]), Infinity, 'steps before the reached one are fully revealed');
+  s.markRevealed(wt.steps[1], 1, false);
+  s.goto('prev', 'user');
+  s.markRevealed(wt.steps[0], 0, false);
+  assert.deepEqual(s.reached, { step: 'quiz', command: 1 }, 'going back never shrinks it');
+  assert.deepEqual(serializeWalkthrough(s.walkthrough!).reached, { step: 'quiz', command: 1 }, 'saved with the walkthrough');
 });

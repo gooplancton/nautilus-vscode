@@ -158,8 +158,9 @@
         { class: 'progress', title: `Step ${m.mainIndex + 1} of ${m.count}` },
         m.steps.map((s) =>
           h('button', {
-            class: `pip ${s.partStart ? 'part-start' : ''} ${s.index === m.index ? 'current' : ''} ${s.complete ? 'done' : ''} ${s.detour ? 'detour' : ''} ${s.ephemeral ? 'live' : ''} ${s.status ? `st-${s.status}` : ''}`,
-            title: s.title,
+            disabled: s.hidden,
+            class: `pip ${s.hidden ? 'hidden' : ''} ${s.partStart ? 'part-start' : ''} ${s.index === m.index ? 'current' : ''} ${s.complete ? 'done' : ''} ${s.detour ? 'detour' : ''} ${s.ephemeral ? 'live' : ''} ${s.status ? `st-${s.status}` : ''}`,
+            title: s.hidden ? 'Not reached yet' : s.title,
             onclick: () => post({ kind: 'nav', target: s.index }),
           }),
         ),
@@ -182,25 +183,23 @@
       return h('div', {}, header, pinBanner(m), h('p', { class: 'muted' }, 'This walkthrough has no steps yet.'));
     }
 
-    const blocks = step.blocks.map((b) => blockView(b, step, m));
     const backLabel = d?.returnTitle ? `↩ Back to “${d.returnTitle}”` : '↩ Back to the main path';
-    const tn = m.traceNav;
-    const nextLabel = tn?.hasNext
-      ? `Next ${tn.unit ?? 'hop'} ›`
-      : d
-        ? d.position === d.count ? 'Done ↩' : m.stepComplete ? 'Next ›' : 'Skip ›'
-        : m.isLast ? 'Finish ✓' : m.stepComplete ? 'Next ›' : 'Skip ›';
+    const pl = m.play;
     const nav = h(
       'nav',
       {},
-      h('button', { class: 'secondary', disabled: !d && m.isFirst && !tn?.hasPrev, onclick: () => post({ kind: 'nav', target: 'prev' }) }, tn?.hasPrev ? `‹ Prev ${tn.unit ?? 'hop'}` : '‹ Back'),
-      m.hasNarration
-        ? h(
+      h('button', { class: 'secondary', disabled: !d && m.isFirst && pl.beat === 0, title: 'Previous beat (or step)', onclick: () => post({ kind: 'nav', target: 'prev' }) }, '‹ Back'),
+      pl.empty
+        ? null
+        : h(
             'button',
-            { class: 'secondary', title: m.speaking ? 'Stop narration' : `Replay narration (${m.tts})`, onclick: () => post({ kind: m.speaking ? 'stopSpeaking' : 'speak' }) },
-            m.speaking ? '■ Stop' : '🔊 Play',
-          )
-        : null,
+            {
+              class: 'secondary',
+              title: pl.playing ? 'Stop' : pl.done ? 'Play this step again from the start' : 'Play on',
+              onclick: () => post({ kind: pl.playing ? 'stopSpeaking' : 'play' }),
+            },
+            pl.playing ? '■ Stop' : pl.done ? '↺ Replay step' : '▶ Play',
+          ),
       m.hasSpotlight
         ? h(
             'button',
@@ -210,16 +209,17 @@
               'aria-pressed': m.spotlightOff ? 'false' : 'true',
               onclick: () => post({ kind: 'toggleSpotlight' }),
             },
-            m.spotlightOff ? '◯ Spotlight' : '◉ Spotlight',
+            m.spotlightOff ? '◯' : '◉',
           )
         : null,
       h(
         'button',
         {
+          class: 'next',
           onclick: () => post({ kind: 'nav', target: 'next' }),
-          title: d && d.position === d.count ? backLabel : m.stepComplete ? '' : 'You have unfinished quizzes/exercises on this step',
+          title: pl.done ? (d && d.position === d.count ? backLabel : m.stepComplete ? '' : 'You have unfinished quizzes/exercises on this step') : '',
         },
-        nextLabel,
+        pl.next,
       ),
     );
 
@@ -233,14 +233,13 @@
       m.parts?.isPartStart ? partBanner(m.parts) : null,
       h('h2', { class: `step-title ${d ? 'in-detour' : ''}` }, step.title),
       m.mainIndex === 0 && !d && m.description ? md(m.description, 'md description') : null,
-      blocks,
+      transcriptView(step, m),
       step.task ? taskView(step, m) : null,
       d && !d.kept && d.position === d.count ? keepView(d) : null,
       nav,
-      h('div', { class: 'caption-line', hidden: true }),
       m.ttsStatus ? h('div', { class: 'muted small tts-status' }, `🔊 ${m.ttsStatus}`) : null,
       offersView(m),
-      questionsView(m),
+      discussionView(step, m),
     );
   }
 
@@ -350,70 +349,99 @@
     );
   }
 
-  function blockView(b, step, m) {
-    switch (b.type) {
-      case 'narrate':
-        if (!b.segments) return h('section', { class: 'block narrate' }, md(b.html));
-        // Sentence spans, so the one being spoken can be highlighted.
-        return h(
-          'section',
-          { class: 'block narrate md' },
-          paragraphsOf(b.segments).map((para) =>
-            h('p', {}, para.map(({ seg, i }) => [h('span', { class: 'seg', 'data-block': b.index, 'data-seg': i, html: seg.html }), ' '])),
-          ),
+  // ---------------------------------------------------------- transcript
+
+  /** What has played so far: subtitles, code chips (click to replay from there), and the interactive parts. */
+  function transcriptView(step, m) {
+    const pl = m.play;
+    const rows = [];
+    let para = null; // consecutive says flow as one paragraph
+    const flush = () => {
+      if (para) rows.push(para);
+      para = null;
+    };
+    for (const it of step.transcript) {
+      if (it.type === 'say') {
+        para ??= h('p', { class: 'say-para' });
+        para.append(
+          h('span', {
+            class: `say ${pl.speakingAt === it.i ? 'speaking' : ''} ${it.i >= pl.position && pl.speakingAt !== it.i ? 'ahead' : ''}`,
+            'data-i': it.i,
+            title: 'Replay from here',
+            html: it.html,
+            onclick: (e) => {
+              if (!/** @type {HTMLElement} */ (e.target).closest('a')) post({ kind: 'seek', i: it.i });
+            },
+          }),
+          ' ',
         );
-      case 'markdown':
-        return h('section', { class: 'block' }, md(b.html));
-      case 'spotlight':
+        continue;
+      }
+      flush();
+      rows.push(itemView(it, step, m));
+    }
+    flush();
+    const problems = (step.problems ?? []).map((p) => h('div', { class: 'error small' }, `✖ ${p}`));
+    if (!rows.length && !problems.length) {
+      return pl.empty ? null : h('p', { class: 'muted small transcript-empty' }, pl.playing ? '' : 'Press ▶ Play to start.');
+    }
+    return h('section', { class: 'transcript' }, rows, problems);
+  }
+
+  function itemView(it, step, m) {
+    switch (it.type) {
+      case 'open': {
+        const meta = it.meta;
+        return h(
+          'div',
+          { class: `t-open ${meta ? `group-${meta.group}` : ''}` },
+          meta?.title && meta.index === 0 ? h('div', { class: 'block-label' }, meta.title) : null,
+          h(
+            'button',
+            { class: 'chip', title: 'Show this again', onclick: () => post({ kind: 'seek', i: it.i }) },
+            meta ? h('span', { class: 'count' }, `${meta.index + 1}/${meta.count}`) : null,
+            `${it.diff ? '± ' : '📄 '}${meta?.label ?? it.label}`,
+          ),
+          meta?.detail ? h('span', { class: 'muted small' }, ` ${meta.detail}`) : null,
+          it.noteHtml && !meta ? h('span', { class: 'note', html: it.noteHtml }) : null,
+          meta?.warning ? h('div', { class: 'warn small' }, `⚠ ${meta.warning}`) : null,
+          meta?.error ? h('div', { class: 'error small' }, `✖ ${meta.error}`) : null,
+        );
+      }
       case 'highlight':
         return h(
-          'section',
-          { class: 'block locs' },
-          b.targets.map((t, ti) =>
-            h(
-              'div',
-              { class: 'loc' },
-              h('button', { class: 'chip', title: 'Show in editor', onclick: () => post({ kind: 'reveal', block: b.index, target: ti }) }, `📍 ${t.label}`),
-              t.note ? h('span', { class: 'note' }, t.note) : null,
-              t.warning ? h('div', { class: 'warn' }, `⚠ ${t.warning}`) : null,
-              t.error ? h('div', { class: 'error' }, `✖ ${t.error}`) : null,
-            ),
+          'div',
+          { class: 't-mark' },
+          h(
+            'button',
+            { class: `chip mark c-${it.color}`, title: 'Show this again', onclick: () => post({ kind: 'seek', i: it.i }) },
+            h('span', { class: 'dot' }),
+            it.label,
           ),
+          it.noteHtml ? h('span', { class: 'note', html: it.noteHtml }) : null,
         );
-      case 'quiz':
-        return quizView(b, step, m);
-      case 'exercise':
-        return exerciseView(b, step, m);
-      case 'decision':
-        return decisionView(b);
+      case 'pause':
+        return h('hr', { class: 't-pause' });
+      case 'markdown':
+        return h('section', { class: 'block' }, md(it.html));
       case 'diagram':
-        return diagramView(b);
-      case 'trace':
-        return traceView(b);
-      case 'diff':
-        return diffView(b);
-      case 'history':
-        return historyView(b);
-      case 'command':
+        return diagramView(it);
+      case 'run':
         return h(
           'section',
           { class: 'block command' },
-          h('button', { class: 'secondary', title: b.command, onclick: () => post({ kind: 'runCommand', block: b.index }) }, `▶ ${b.label}`),
-          h('code', {}, b.command),
+          h('button', { class: 'secondary', title: it.command, onclick: () => post({ kind: 'runCommand', block: it.index }) }, `▶ ${it.label}`),
+          h('code', {}, it.command),
         );
+      case 'quiz':
+        return quizView(it, step, m);
+      case 'exercise':
+        return exerciseView(it, step, m);
+      case 'decision':
+        return decisionView(it);
       default:
-        return h('section', { class: 'block muted' }, `Unknown block type ${b.type}`);
+        return null;
     }
-  }
-
-  /** Group segments into paragraphs (each keeps its index within the block). */
-  function paragraphsOf(segments) {
-    const out = [];
-    segments.forEach((seg, i) => {
-      if (seg.paragraph || !out.length) out.push([]);
-      out[out.length - 1].push({ seg, i });
-    });
-    return out;
   }
 
   // --------------------------------------------------------------- parts
@@ -451,13 +479,16 @@
           h(
             'ol',
             {},
-            p.steps.map((st) =>
-              h(
+            p.steps.map((st) => {
+              const hidden = m.steps.find((x) => x.index === st.index)?.hidden;
+              return h(
                 'li',
-                { class: `outline-step ${st.current ? 'current' : ''} ${st.complete ? 'done' : ''}` },
-                h('button', { class: 'link-btn', onclick: () => { outlineOpen = false; post({ kind: 'nav', target: st.index }); } }, st.title),
-              ),
-            ),
+                { class: `outline-step ${st.current ? 'current' : ''} ${st.complete ? 'done' : ''} ${hidden ? 'hidden' : ''}` },
+                hidden
+                  ? h('span', { class: 'muted', title: 'Not reached yet' }, '· · ·')
+                  : h('button', { class: 'link-btn', onclick: () => { outlineOpen = false; post({ kind: 'nav', target: st.index }); } }, st.title),
+              );
+            }),
           ),
         ),
       ),
@@ -503,7 +534,7 @@
           node.addEventListener('click', () => post({ kind: 'diagramNode', block: b.index, node: id }));
         }
       }
-      applyCaption();
+      focusNodes(lastModel?.play?.nodes);
     };
     if (cached) {
       attach(cached);
@@ -537,132 +568,6 @@
         node.classList.toggle('nfocus', !!nodes?.includes(nodeId(node)));
       }
     }
-  }
-
-  // --------------------------------------------------------------- traces
-
-  function traceView(b) {
-    return h(
-      'section',
-      { class: 'block trace' },
-      h('div', { class: 'block-label' }, b.title ? `Trace · ${b.title}` : 'Trace'),
-      h(
-        'div',
-        { class: 'trace-controls' },
-        h('button', { class: 'secondary', disabled: b.current === 0, title: 'Previous hop', onclick: () => post({ kind: 'prevHop', block: b.index }) }, '‹'),
-        h('span', { class: 'hop-count' }, `Hop ${b.current + 1} / ${b.hops.length}`),
-        h('button', { disabled: b.current >= b.hops.length - 1, onclick: () => post({ kind: 'nextHop', block: b.index }) }, 'Next hop ›'),
-        h('button', { class: 'secondary', title: 'Play every hop in one go', onclick: () => post({ kind: 'playTrace', block: b.index }) }, '▶ Play all'),
-      ),
-      h(
-        'ol',
-        { class: 'hops' },
-        b.hops.map((hp, i) =>
-          h(
-            'li',
-            { class: `hop seg ${i === b.current ? 'current' : ''}`, 'data-block': b.index, 'data-seg': i, 'data-hop': i, onclick: () => post({ kind: 'hop', block: b.index, hop: i }) },
-            md(hp.html, 'md inline'),
-            hp.label ? h('div', { class: 'hop-loc' }, hp.label) : null,
-            hp.warning ? h('div', { class: 'warn' }, `⚠ ${hp.warning}`) : null,
-            hp.error ? h('div', { class: 'error' }, `✖ ${hp.error}`) : null,
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ---------------------------------------------------------------- diffs
-
-  function diffView(b) {
-    const parts = [h('div', { class: 'block-label' }, `Diff · ${b.label ?? b.range}`)];
-    if (b.noteHtml) parts.push(md(b.noteHtml));
-    if (b.loading) parts.push(h('div', { class: 'muted small' }, 'Loading…'));
-    if (b.error) parts.push(h('div', { class: 'error' }, `✖ ${b.error}`));
-    if (b.focus?.length) {
-      parts.push(
-        h('ul', { class: 'diff-focus' }, b.focus.map((f, i) =>
-          h('li', {},
-            h('button', { class: 'link-btn', title: 'Show this part of the diff', onclick: () => post({ kind: 'diffFocus', block: b.index, focus: i }) }, `◎ ${f.label}`),
-            f.noteHtml ? h('span', { class: 'muted small' }, ' — ', md(f.noteHtml, 'md inline')) : null,
-            f.warning ? h('div', { class: 'warn' }, `⚠ ${f.warning}`) : null,
-            f.error ? h('div', { class: 'error' }, `✖ ${f.error}`) : null,
-          ))),
-      );
-    }
-    if (b.commits.length) {
-      parts.push(
-        h('details', { class: 'commits', open: b.commits.length <= 3 }, h('summary', {}, `${b.commits.length} commit${b.commits.length > 1 ? 's' : ''}`),
-          h('ul', {}, b.commits.map((c) => h('li', {}, h('code', {}, c.sha), ' ', c.subject, h('span', { class: 'muted small' }, ` · ${c.author}, ${c.when}`))))),
-      );
-    }
-    for (const f of b.files) {
-      parts.push(
-        h(
-          'details',
-          { class: 'diff-file', open: b.files.length <= 2 },
-          h(
-            'summary',
-            {},
-            h('span', { class: 'change-path' }, `${f.status === 'added' ? '+ ' : f.status === 'deleted' ? '− ' : ''}${f.path}`),
-            h('span', { class: 'change-stat' }, h('span', { class: 'plus' }, `+${f.added}`), ' ', h('span', { class: 'minus' }, `−${f.removed}`)),
-            h('button', { class: 'link-btn open-diff', onclick: (e) => { e.preventDefault(); post({ kind: 'openRangeDiff', block: b.index, path: f.path }); } }, 'Open diff'),
-          ),
-          h('pre', { class: 'hunks' }, f.preview.map((l) => h('div', { class: `dl d-${l.t === '+' ? 'add' : l.t === '-' ? 'del' : l.t === '@' ? 'hunk' : 'ctx'}` }, l.t === '@' ? l.text : `${l.t}${l.text}`))),
-        ),
-      );
-    }
-    if (!b.loading && !b.error && !b.files.length) parts.push(h('div', { class: 'muted small' }, 'No changes in this range.'));
-    return h('section', { class: 'block diff' }, parts);
-  }
-
-  // ------------------------------------------------------------- history
-
-  function historyView(b) {
-    const parts = [h('div', { class: 'block-label' }, b.title ? `History · ${b.title}` : `History · ${b.snippet}`)];
-    if (b.title) parts.push(h('div', { class: 'hop-loc' }, b.snippet));
-    if (b.loading) parts.push(h('div', { class: 'muted small' }, 'Reading the history…'));
-    if (b.error) parts.push(h('div', { class: 'error' }, `✖ ${b.error}`));
-    if (b.revisions.length > 1) {
-      parts.push(
-        h(
-          'div',
-          { class: 'trace-controls' },
-          h('button', { class: 'secondary', disabled: b.current === 0, title: 'Previous revision', onclick: () => post({ kind: 'prevHop', block: b.index }) }, '‹'),
-          h('span', { class: 'hop-count' }, `${b.current + 1} / ${b.revisions.length}`),
-          h('button', { disabled: b.current >= b.revisions.length - 1, onclick: () => post({ kind: 'nextHop', block: b.index }) }, 'Next revision ›'),
-          h('button', { class: 'secondary', title: 'Play every revision in one go', onclick: () => post({ kind: 'playTrace', block: b.index }) }, '▶ Play all'),
-        ),
-      );
-    }
-    if (b.revisions.length) {
-      parts.push(
-        h(
-          'ol',
-          { class: 'hops revisions' },
-          b.revisions.map((r, i) =>
-            h(
-              'li',
-              { class: `hop seg ${i === b.current ? 'current' : ''}`, 'data-block': b.index, 'data-seg': i, 'data-hop': i, onclick: () => post({ kind: 'hop', block: b.index, hop: i }) },
-              r.today
-                ? h('div', { class: 'rev-head' }, h('strong', {}, 'Today'))
-                : h(
-                    'div',
-                    { class: 'rev-head' },
-                    r.sha ? h('code', {}, r.sha) : null,
-                    ' ',
-                    h('span', { class: 'rev-subject' }, r.subject ?? ''),
-                    r.added !== undefined ? h('span', { class: 'change-stat' }, ' ', h('span', { class: 'plus' }, `+${r.added}`), ' ', h('span', { class: 'minus' }, `−${r.removed}`)) : null,
-                  ),
-              r.author || r.when ? h('div', { class: 'muted small' }, [r.author, r.when].filter(Boolean).join(', ')) : null,
-              r.html ? md(r.html, 'md inline') : null,
-              r.warning ? h('div', { class: 'warn' }, `⚠ ${r.warning}`) : null,
-              r.error ? h('div', { class: 'error' }, `✖ ${r.error}`) : null,
-            ),
-          ),
-        ),
-      );
-    }
-    return h('section', { class: 'block history' }, parts);
   }
 
   // ---------------------------------------------------------- decisions
@@ -984,7 +889,8 @@
     return h('section', { class: 'block exercise' }, body);
   }
 
-  function questionsView(m) {
+  /** The step's discussion: the learner's questions and the agent's answers (asides can be replayed). */
+  function discussionView(step, m) {
     const key = 'ask';
     const ta = h('textarea', {
       rows: 2,
@@ -1002,28 +908,27 @@
       delete drafts[key];
       saveDrafts();
     }
+    const entries = step.discussion ?? [];
     return h(
       'section',
-      { class: 'qa' },
-      m.questions.map((q) =>
+      { class: 'qa discussion' },
+      entries.length ? h('div', { class: 'block-label' }, 'Discussion') : null,
+      entries.map((d) =>
         h(
           'div',
-          { class: 'qa-item' },
-          h('div', { class: 'q' }, h('strong', {}, 'You: '), q.text),
-          q.answerHtml ? md(q.answerHtml, 'md a') : null,
-          q.detour
-            ? h('button', { class: 'offer', onclick: () => post({ kind: 'takeDetour', detourId: q.detour.id }) }, `↪ Take the detour: ${q.detour.title ?? ''}`)
-            : null,
-          !q.answerHtml && !q.detour
-            ? h('div', { class: 'muted small' }, q.wantsDetour ? '⏳ your agent is preparing a detour…' : '⏳ waiting for an answer…')
-            : null,
+          { class: `qa-item from-${d.from}` },
+          d.from === 'you' ? h('div', { class: 'q' }, h('strong', {}, 'You: '), d.text) : md(d.html ?? '', 'md a'),
+          d.canShow ? h('button', { class: 'link-btn small', title: 'Run what your agent showed again', onclick: () => post({ kind: 'showAside', entry: d.n }) }, '▶ Show') : null,
+          d.detour ? h('button', { class: 'offer', onclick: () => post({ kind: 'takeDetour', detourId: d.detour.id }) }, `↪ Take the detour: ${d.detour.title ?? ''}`) : null,
+          d.waiting ? h('div', { class: 'muted small' }, d.waiting === 'detour' ? '⏳ your agent is preparing a detour…' : '⏳ waiting for an answer…') : null,
         ),
       ),
+      m.play?.aside ? h('div', { class: 'muted small' }, '▶ Showing your agent’s answer… (Next goes back to the step)') : null,
       ta,
       h(
         'div',
         { class: 'actions' },
-        h('button', { class: 'secondary', onclick: () => send(false), title: 'Quick answer under your question' }, 'Ask'),
+        h('button', { class: 'secondary', onclick: () => send(false), title: 'Quick answer in the discussion' }, 'Ask'),
         h('button', { class: 'secondary', onclick: () => send(true), title: 'Your agent builds a side trip of steps that explains it, then brings you back here' }, '↪ Ask for a detour'),
       ),
     );
@@ -1040,40 +945,17 @@
     }
   });
 
-  /** Sentence currently being narrated: { block, seg } or null. */
-  let caption = null;
-  function applyCaption() {
-    for (const el of document.querySelectorAll('.seg.speaking')) el.classList.remove('speaking');
-    const idle = document.querySelector('.caption-line');
-    if (idle && !caption) idle.hidden = true;
-    focusNodes(caption?.nodes);
-    if (!caption) return;
-    const el = document.querySelector(`.seg[data-block="${caption.block}"][data-seg="${caption.seg}"]`);
-    if (el) {
-      el.classList.add('speaking');
-      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    }
-    // Narration not displayed sentence by sentence (lists, code): show the sentence under the step.
-    const line = document.querySelector('.caption-line');
-    if (line) {
-      line.hidden = !!el || !caption.html;
-      line.innerHTML = el ? '' : caption.html || '';
-    }
+  /** Keep the sentence being spoken in view, and emphasize its diagram nodes. */
+  function afterRender(m) {
+    focusNodes(m?.play?.nodes);
+    const el = document.querySelector('.say.speaking');
+    if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
   window.addEventListener('message', (e) => {
     if (e.data?.kind === 'model') {
       render(e.data.model);
-      applyCaption();
-    }
-    if (e.data?.kind === 'caption') {
-      caption = e.data.caption;
-      applyCaption();
-    }
-    if (e.data?.kind === 'traceHop') {
-      for (const el of document.querySelectorAll(`.hop[data-block="${e.data.block}"]`)) {
-        el.classList.toggle('current', el.getAttribute('data-hop') === String(e.data.hop));
-      }
+      afterRender(e.data.model);
     }
     if (e.data?.kind === 'clearDrafts') {
       for (const k of Object.keys(drafts)) delete drafts[k];

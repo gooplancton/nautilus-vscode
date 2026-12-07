@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import { test } from 'node:test';
 import { StampedEvent } from '../core/events';
 import { DEFAULT_POLICY, formatEvent } from '../core/notify';
-import { parseWalkthrough, serializeWalkthrough } from '../core/schema';
+import { kindOf, parseWalkthrough, serializeWalkthrough } from '../core/schema';
 import { Session } from '../core/session';
 import { McpHost, defineTools, invokeTool } from '../core/tools';
 import { GitCheckpoints } from '../task/checkpoints';
@@ -60,7 +60,7 @@ const PLAN = {
   title: 'Add retry to payment capture',
   brief: 'Retry transient failures when capturing payments.',
   acceptance: ['Transient errors are retried 3 times', 'Tests cover the retry'],
-  touchpoints: [{ at: { path: 'pay.ts', match: 'charge(' }, note: 'wrapped in step 2' }],
+  do: [{ open: { path: 'pay.ts', match: 'charge(', note: 'wrapped in step 2' } }, { say: 'The charge call gets wrapped in step two.' }],
   steps: [
     { id: 'retry-policy', title: 'Retry policy', author: 'agent', summary: 'A small `withRetry` helper.', files: ['retry.ts'] },
     { id: 'use-it', title: 'Use it in capture', author: 'agent', summary: 'Wrap `charge()`.', files: ['pay.ts'] },
@@ -85,8 +85,7 @@ test('guided task: plan → agent step with a revision → learner step → pair
   assert.deepEqual(plan.stepIds, ['retry-policy', 'use-it', 'tests']);
   assert.equal(s.currentStep!.id, 'plan');
   assert.equal(s.walkthrough!.task!.phase, 'planning');
-  const touch = s.currentStep!.blocks.find((b) => b.type === 'highlight');
-  assert.equal(touch?.type === 'highlight' && touch.dim, 0.3, 'touchpoints dim the code around them, like a spotlight');
+  assert.deepEqual(s.currentStep!.do.map(kindOf), ['markdown', 'open', 'say', 'decision'], 'brief, then the script, then the decisions');
   await assert.rejects(call('begin_step', { stepId: 'retry-policy' }), /not been approved/);
 
   // Learner: flip an author, must answer the decision before approving.
@@ -106,11 +105,11 @@ test('guided task: plan → agent step with a revision → learner step → pair
   assert.match(msg.text, /use-it "Use it in capture": the learner writes it/);
 
   // ---- step 1: agent writes, learner requests changes, agent revises, learner approves
-  let r = await call('begin_step', { stepId: 'retry-policy', blocks: [{ type: 'narrate', lines: [{ say: 'First, a retry helper.' }] }] });
+  let r = await call('begin_step', { stepId: 'retry-policy', do: [{ say: 'First, a retry helper.' }] });
   assert.equal(r.status, 'agent_working');
   assert.equal(s.currentStep!.id, 'retry-policy');
   edit('retry.ts', 'export async function withRetry(fn) {\n  return fn();\n}\n');
-  r = await call('present_change', { stepId: 'retry-policy', blocks: [{ type: 'narrate', lines: [{ say: 'It just calls the function, for now.' }] }] });
+  r = await call('present_change', { stepId: 'retry-policy', do: [{ say: 'It just calls the function, for now.' }] });
   assert.equal(r.status, 'awaiting_review');
   assert.deepEqual(r.files, ['added retry.ts (+3 -0)']);
   assert.deepEqual(s.walkthrough!.steps.find((x) => x.id === 'retry-policy')!.task!.change!.files[0].addedRanges, [[1, 3]]);
@@ -128,7 +127,7 @@ test('guided task: plan → agent step with a revision → learner step → pair
   assert.ok(ok1.type === 'change_approved' && ok1.next?.id === 'use-it' && ok1.next.author === 'you');
 
   // ---- step 2: learner writes it; agent must not present; review → reject → resubmit → approve
-  r = await call('begin_step', { stepId: 'use-it', blocks: [{ type: 'spotlight', at: { path: 'pay.ts', symbol: 'capture' } }] });
+  r = await call('begin_step', { stepId: 'use-it', do: [{ open: { path: 'pay.ts', symbol: 'capture' } }] });
   assert.equal(r.status, 'your_turn');
   assert.match(r.next, /Do not edit the code/);
   await assert.rejects(call('present_change', { stepId: 'use-it' }), /call begin_step first|your_turn/);
@@ -176,7 +175,7 @@ test('guided task: plan → agent step with a revision → learner step → pair
   await call('review_step', { stepId: 'tests', approved: true, feedback: 'Good.' });
 
   // ---- wrap-up
-  r = await call('finish_task', { narration: [{ say: 'We added a retry helper and used it in capture.' }], prDescription: '## Retry payment capture\n…' });
+  r = await call('finish_task', { do: [{ say: 'We added a retry helper and used it in capture.' }], prDescription: '## Retry payment capture\n…' });
   assert.deepEqual(r.files.sort(), ['pay.test.ts', 'pay.ts', 'retry.ts']);
   assert.equal(s.currentStep!.id, 'wrap-up');
   assert.equal(s.walkthrough!.task!.phase, 'done');
@@ -221,7 +220,7 @@ test('a decision outside the plan is sent to the agent right away', async () => 
   await events();
   await call('begin_step', {
     stepId: 'retry-policy',
-    blocks: [{ type: 'decision', id: 'name', question: 'Name it?', options: [{ label: 'withRetry' }, { label: 'retrying' }] }],
+    do: [{ decision: { id: 'name', question: 'Name it?', options: [{ label: 'withRetry' }, { label: 'retrying' }] } }],
   });
   s.task.answerDecision('retry-policy', 'name', { choice: 'retrying' });
   const [ev] = await events();

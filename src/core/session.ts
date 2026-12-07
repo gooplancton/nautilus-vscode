@@ -11,13 +11,17 @@
 import { EventQueue } from './events';
 import { TaskOps } from './task';
 import {
-  Block,
-  ExerciseBlock,
+  CommandKind,
+  DISCUSSION_KINDS,
+  DiscussionEntry,
+  Exercise,
   NormalizedStep,
   NormalizedWalkthrough,
-  QuizBlock,
+  Quiz,
+  Reached,
   WalkthroughValidationError,
-  parseBlocks,
+  kindOf,
+  parseCommands,
   parseStep,
 } from './schema';
 
@@ -122,6 +126,30 @@ export class Session {
   private _notices: Notice[] = [];
   private seq = 0;
   private listeners = new Set<(kind: ChangeKind) => void>();
+  private progressListeners = new Set<() => void>();
+  private discussionListeners = new Set<(stepId: string, entry: DiscussionEntry) => void>();
+  /** Steps played to their end this session. */
+  private seenAll = new Set<string>();
+  /** How far detour steps were played (not persisted). */
+  private detourRevealed = new Map<string, number>();
+
+  /** `reached` or a discussion changed: worth writing to the walkthrough file. */
+  onProgress(fn: () => void): () => void {
+    this.progressListeners.add(fn);
+    return () => this.progressListeners.delete(fn);
+  }
+
+  /** An agent entry with commands was added to a discussion: run them. */
+  onDiscussion(fn: (stepId: string, entry: DiscussionEntry) => void): () => void {
+    this.discussionListeners.add(fn);
+    return () => this.discussionListeners.delete(fn);
+  }
+
+  private progressed(): void {
+    for (const fn of this.progressListeners) {
+      fn();
+    }
+  }
 
   onChange(fn: (kind: ChangeKind) => void): () => void {
     this.listeners.add(fn);
@@ -159,12 +187,12 @@ export class Session {
     return this._notices;
   }
 
-  quizProgress(stepId: string, blockIndex: number): QuizProgress | undefined {
-    return this.quiz.get(key(stepId, blockIndex));
+  quizProgress(stepId: string, command: number): QuizProgress | undefined {
+    return this.quiz.get(key(stepId, command));
   }
 
-  exerciseProgress(stepId: string, blockIndex: number): ExerciseProgress {
-    const k = key(stepId, blockIndex);
+  exerciseProgress(stepId: string, command: number): ExerciseProgress {
+    const k = key(stepId, command);
     let p = this.exercise.get(k);
     if (!p) {
       p = { status: 'todo', attempts: 0, hintsShown: 0, solutionShown: false };
@@ -181,17 +209,90 @@ export class Session {
     if (step.task?.role === 'plan') {
       return !!this.wt?.task && this.wt.task.phase !== 'planning';
     }
-    return step.blocks.every((b, i) => {
-      if (b.type === 'quiz') {
-        const p = this.quizProgress(step.id, i);
-        return !!p && p.status !== 'awaiting-grade';
-      }
-      if (b.type === 'exercise') {
-        const s = this.exerciseProgress(step.id, i).status;
-        return s === 'passed' || s === 'done';
-      }
+    const seen = this.seenAll.has(step.id) || this.revealedIn(step) === Infinity;
+    return (
+      seen &&
+      step.do.every((c, i) => {
+        const kind = kindOf(c);
+        if (kind === 'quiz') {
+          const p = this.quizProgress(step.id, i);
+          return !!p && p.status !== 'awaiting-grade';
+        }
+        if (kind === 'exercise') {
+          const s = this.exerciseProgress(step.id, i).status;
+          return s === 'passed' || s === 'done';
+        }
+        return true;
+      })
+    );
+  }
+
+  // ---------------------------------------------------------------- reached
+
+  get reached(): Reached | undefined {
+    return this.wt?.reached;
+  }
+
+  /** Index (in steps) of the furthest main-path step reached. */
+  private reachedIndex(): number {
+    const r = this.wt?.reached;
+    const i = r ? this.indexOfOrUndefined(r.step) : undefined;
+    return i ?? this.mainPath()[0] ?? 0;
+  }
+
+  /**
+   * How many (expanded) commands of a step the learner has seen: Infinity for
+   * steps before the reached one, 0 for steps after it.
+   */
+  revealedIn(step: NormalizedStep): number {
+    if (step.detour) {
+      return this.detourRevealed.get(step.id) ?? 0;
+    }
+    const idx = this.indexOfOrUndefined(step.id) ?? 0;
+    const at = this.reachedIndex();
+    if (idx < at) {
+      return Infinity;
+    }
+    if (idx > at) {
+      return 0;
+    }
+    return this.wt?.reached?.step === step.id ? this.wt.reached.command : 0;
+  }
+
+  /** Main-path steps after the reached one are hidden from the learner. */
+  isHidden(index: number): boolean {
+    const step = this.wt?.steps[index];
+    if (!step) {
       return true;
-    });
+    }
+    if (step.detour) {
+      return false;
+    }
+    return index > this.reachedIndex();
+  }
+
+  /** The learner has seen `command` commands of `step` (`done`: all of them). Only ever grows. */
+  markRevealed(step: NormalizedStep, command: number, done: boolean): void {
+    if (done) {
+      this.seenAll.add(step.id);
+    }
+    if (!this.wt) {
+      return;
+    }
+    if (step.detour) {
+      this.detourRevealed.set(step.id, Math.max(command, this.detourRevealed.get(step.id) ?? 0));
+      return;
+    }
+    const idx = this.indexOfOrUndefined(step.id);
+    const at = this.reachedIndex();
+    if (idx === undefined || idx < at) {
+      return;
+    }
+    const before = this.wt.reached;
+    if (idx > at || !before || before.step !== step.id || command > before.command) {
+      this.wt.reached = { step: step.id, command: idx > at || before?.step !== step.id ? command : Math.max(command, before.command) };
+      this.progressed();
+    }
   }
 
   // ---------------------------------------------------------------- detours
@@ -299,6 +400,11 @@ export class Session {
       if (input.answer) {
         question.answer = input.answer;
       }
+      const qStep = wt.steps.find((s) => s.id === question.stepId);
+      if (qStep) {
+        (qStep.discussion ??= []).push({ from: 'agent', text: input.answer ?? '', questionId: question.id });
+        this.progressed();
+      }
     }
 
     const navigated = input.navigate === 'now';
@@ -379,6 +485,8 @@ export class Session {
     this.detourReturn = undefined;
     this.quiz.clear();
     this.exercise.clear();
+    this.seenAll.clear();
+    this.detourRevealed.clear();
     this._questions = [];
     this._notices = [];
     if (opts.origin === 'user') {
@@ -402,7 +510,7 @@ export class Session {
   /** Ensure a walkthrough exists (used when the agent presents content with nothing loaded). */
   ensureLive(): NormalizedWalkthrough {
     if (!this.wt) {
-      this.wt = { version: 1, title: 'Live session', steps: [] };
+      this.wt = { version: 2, title: 'Live session', steps: [] };
       this._filePath = undefined;
       this._index = 0;
     }
@@ -481,6 +589,7 @@ export class Session {
   private moveTo(idx: number, origin: Origin): NormalizedStep {
     this._index = idx;
     const step = this.wt!.steps[idx];
+    this.markRevealed(step, 0, false);
     if (origin === 'user') {
       this.events.push({
         type: 'step_changed',
@@ -559,12 +668,32 @@ export class Session {
     this.emit(wasCurrent ? 'activate' : 'render');
   }
 
-  /** Show ad-hoc blocks right now: a one-step detour off the current step (not saved). */
-  present(blocksInput: unknown, title?: string): NormalizedStep {
-    const blocks: Block[] = parseBlocks(blocksInput);
-    const t = title ?? 'From your agent';
-    const r = this.addDetour({ title: t, steps: [{ title: t, blocks }], navigate: 'now' });
-    return this.wt!.steps[this.indexOf(r.stepIds[0])];
+  /** An agent aside in the current step's discussion: text, and commands run right away. */
+  present(text: string | undefined, commands: unknown): DiscussionEntry {
+    const cmds = commands === undefined ? [] : parseCommands(commands, DISCUSSION_KINDS);
+    if (!text?.trim() && !cmds.length) {
+      throw new WalkthroughValidationError('Give `text`, `do`, or both.');
+    }
+    const wt = this.ensureLive();
+    if (!wt.steps.length) {
+      wt.steps.push({ id: 'live', title: 'From your agent', do: [], ephemeral: true });
+      this._index = 0;
+      this.emit('activate');
+    }
+    return this.discuss(this.currentStep!, { from: 'agent', text: text?.trim() ?? '', ...(cmds.length ? { do: cmds } : {}) });
+  }
+
+  /** Append to a step's discussion. */
+  private discuss(step: NormalizedStep, entry: DiscussionEntry): DiscussionEntry {
+    (step.discussion ??= []).push(entry);
+    this.emit('render');
+    this.progressed();
+    if (entry.do?.length) {
+      for (const fn of this.discussionListeners) {
+        fn(step.id, entry);
+      }
+    }
+    return entry;
   }
 
   private insertIndex(position: InsertPosition): number {
@@ -594,8 +723,8 @@ export class Session {
 
   // ------------------------------------------------------------ interaction
 
-  answerQuiz(stepId: string, blockIndex: number, answer: { selected?: number[]; text?: string }): QuizProgress {
-    const block = this.block<QuizBlock>(stepId, blockIndex, 'quiz');
+  answerQuiz(stepId: string, command: number, answer: { selected?: number[]; text?: string }): QuizProgress {
+    const block = this.command<Quiz>(stepId, command, 'quiz');
     const kind = block.kind ?? 'single';
     let progress: QuizProgress;
     if (kind === 'free') {
@@ -611,11 +740,11 @@ export class Session {
       const correct = correctSet.length === selected.length && correctSet.every((i, j) => selected[j] === i);
       progress = { status: 'answered', selected, correct };
     }
-    this.quiz.set(key(stepId, blockIndex), progress);
+    this.quiz.set(key(stepId, command), progress);
     this.events.push({
       type: 'quiz_answered',
       stepId,
-      blockIndex,
+      command,
       question: block.question,
       kind,
       selected: progress.selected?.map((i) => block.options?.[i]?.text ?? `#${i}`),
@@ -628,9 +757,9 @@ export class Session {
     return progress;
   }
 
-  gradeQuiz(stepId: string, blockIndex: number, correct: boolean, feedback?: string): void {
-    this.block<QuizBlock>(stepId, blockIndex, 'quiz');
-    const p = this.quiz.get(key(stepId, blockIndex));
+  gradeQuiz(stepId: string, command: number, correct: boolean, feedback?: string): void {
+    this.command<Quiz>(stepId, command, 'quiz');
+    const p = this.quiz.get(key(stepId, command));
     if (!p) {
       throw new WalkthroughValidationError('The learner has not answered this quiz yet.');
     }
@@ -640,9 +769,9 @@ export class Session {
     this.emit('render');
   }
 
-  submitExercise(stepId: string, blockIndex: number, diff: string, note?: string): ExerciseProgress {
-    const block = this.block<ExerciseBlock>(stepId, blockIndex, 'exercise');
-    const p = this.exerciseProgress(stepId, blockIndex);
+  submitExercise(stepId: string, command: number, diff: string, note?: string): ExerciseProgress {
+    const block = this.command<Exercise>(stepId, command, 'exercise');
+    const p = this.exerciseProgress(stepId, command);
     const self = block.grading === 'self';
     p.attempts++;
     p.status = self ? 'done' : 'submitted';
@@ -650,7 +779,7 @@ export class Session {
     this.events.push({
       type: 'exercise_submitted',
       stepId,
-      blockIndex,
+      command,
       prompt: block.prompt,
       rubric: block.rubric,
       solution: block.solution,
@@ -664,24 +793,24 @@ export class Session {
     return p;
   }
 
-  gradeExercise(stepId: string, blockIndex: number, passed: boolean, feedback: string): void {
-    this.block<ExerciseBlock>(stepId, blockIndex, 'exercise');
-    const p = this.exerciseProgress(stepId, blockIndex);
+  gradeExercise(stepId: string, command: number, passed: boolean, feedback: string): void {
+    this.command<Exercise>(stepId, command, 'exercise');
+    const p = this.exerciseProgress(stepId, command);
     p.status = passed ? 'passed' : 'failed';
     p.feedback = feedback;
     this.emit('render');
   }
 
-  revealHint(stepId: string, blockIndex: number): void {
-    const block = this.block<ExerciseBlock>(stepId, blockIndex, 'exercise');
-    const p = this.exerciseProgress(stepId, blockIndex);
+  revealHint(stepId: string, command: number): void {
+    const block = this.command<Exercise>(stepId, command, 'exercise');
+    const p = this.exerciseProgress(stepId, command);
     p.hintsShown = Math.min((block.hints ?? []).length, p.hintsShown + 1);
     this.emit('render');
   }
 
-  revealSolution(stepId: string, blockIndex: number): void {
-    this.block<ExerciseBlock>(stepId, blockIndex, 'exercise');
-    this.exerciseProgress(stepId, blockIndex).solutionShown = true;
+  revealSolution(stepId: string, command: number): void {
+    this.command<Exercise>(stepId, command, 'exercise');
+    this.exerciseProgress(stepId, command).solutionShown = true;
     this.emit('render');
   }
 
@@ -689,6 +818,10 @@ export class Session {
     const q: Question = { id: `q${++this.seq}`, stepId: this.currentStep?.id, text: text.trim(), wantsDetour: opts.detour || undefined };
     this._questions.push(q);
     const step = this.currentStep;
+    if (step) {
+      (step.discussion ??= []).push({ from: 'you', text: q.text, questionId: q.id });
+      this.progressed();
+    }
     this.events.push({
       type: 'user_question',
       questionId: q.id,
@@ -701,10 +834,16 @@ export class Session {
     return q;
   }
 
-  answerQuestion(questionId: string, answer: string): Question {
+  answerQuestion(questionId: string, answer: string, commands?: unknown): Question {
     const q = this.findQuestion(questionId);
+    const cmds = commands === undefined ? [] : parseCommands(commands, DISCUSSION_KINDS);
     q.answer = answer;
-    this.emit('render');
+    const step = (q.stepId && this.wt?.steps.find((s) => s.id === q.stepId)) || this.currentStep;
+    if (step) {
+      this.discuss(step, { from: 'agent', text: answer, questionId, ...(cmds.length ? { do: cmds } : {}) });
+    } else {
+      this.emit('render');
+    }
     return q;
   }
 
@@ -726,6 +865,7 @@ export class Session {
       mainPathLength: main.length,
       currentIndex: this._index,
       currentStep: step,
+      reached: wt.reached,
       inDetour: step?.detour ? { ...step.detour, returnTo: this.returnStepId } : undefined,
       steps: wt.steps.map((s, i) => ({
         index: i,
@@ -735,6 +875,7 @@ export class Session {
         detour: s.detour?.id,
         ephemeral: s.ephemeral || undefined,
         complete: this.isStepComplete(s),
+        hidden: this.isHidden(i) || undefined,
       })),
       detours: this.detours(),
       task: wt.task && {
@@ -801,20 +942,21 @@ export class Session {
     return i >= 0 ? i : undefined;
   }
 
-  private block<T extends Block>(stepId: string, blockIndex: number, type: T['type']): T {
+  /** The fields of command `index` of a step, checking its kind. */
+  private command<T>(stepId: string, index: number, kind: CommandKind): T {
     const step = this.require().steps.find((s) => s.id === stepId);
     if (!step) {
       throw new WalkthroughValidationError(`No step with id "${stepId}".`);
     }
-    const block = step.blocks[blockIndex];
-    if (!block || block.type !== type) {
-      const found = step.blocks.map((b, i) => `${i}:${b.type}`).join(', ');
-      throw new WalkthroughValidationError(`Block ${blockIndex} of step "${stepId}" is not a ${type} (blocks: ${found}).`);
+    const cmd = step.do[index];
+    if (!cmd || kindOf(cmd) !== kind) {
+      const found = step.do.map((c, i) => `${i}:${kindOf(c)}`).join(', ');
+      throw new WalkthroughValidationError(`Command ${index} of step "${stepId}" is not a ${kind} (commands: ${found}).`);
     }
-    return block as T;
+    return (cmd as Record<string, unknown>)[kind] as T;
   }
 }
 
-function key(stepId: string, blockIndex: number): string {
-  return `${stepId}/${blockIndex}`;
+function key(stepId: string, command: number): string {
+  return `${stepId}/${command}`;
 }

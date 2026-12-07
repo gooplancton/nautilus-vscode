@@ -7,13 +7,11 @@
 import { z } from 'zod';
 import { AGENT_PROTOCOL } from './guide';
 import {
-  BlockSchema,
+  CommandSchema,
+  DecisionSchema,
   Location,
   LocationSchema,
   ChangedFile,
-  DecisionBlockSchema,
-  HighlightBlockSchema,
-  NarrationLineSchema,
   NormalizedWalkthrough,
   StepSchema,
   TASK_AUTHORS,
@@ -214,7 +212,7 @@ export function defineTools(host: McpHost): ToolDef[] {
     },
     {
       name: 'goto_step',
-      description: 'Move the learner to a step. Runs its spotlight / narration.',
+      description: 'Move the learner to a step and play it.',
       input: { step: stepTarget },
       run: async ({ step }) => {
         const st = s.goto(step, 'agent');
@@ -251,15 +249,15 @@ export function defineTools(host: McpHost): ToolDef[] {
     {
       name: 'present',
       description:
-        'Show blocks to the learner IMMEDIATELY as a one-step temporary detour off the current step (they return with Next; not saved). For a quick "look here". To elaborate a question without interrupting, prefer add_detour (offered, can span several steps). Works even with no walkthrough loaded.',
+        "Say or show something to the learner RIGHT NOW, as an aside in the current step's discussion: `text`, and `do` commands that run immediately (open, highlight, clear, scroll, say, wait, markdown). For a quick \"look here\". For a quiz or anything longer, use add_detour. Works even with no walkthrough loaded.",
       input: {
-        blocks: z.array(BlockSchema).min(1),
-        title: z.string().optional(),
+        text: z.string().optional().describe('Shown in the discussion (Markdown).'),
+        do: z.array(CommandSchema).optional().describe('Run now, e.g. [{ "open": { "path": "src/a.ts", "symbol": "f" } }, { "say": "This is where it happens." }].'),
       },
       claims: true,
-      run: async ({ blocks, title }) => {
-        const st = s.present(blocks, title);
-        return { id: st.id, index: s.index };
+      run: async ({ text, do: commands }) => {
+        s.present(text, commands);
+        return { ok: true, step: s.currentStep?.id };
       },
     },
     {
@@ -322,11 +320,13 @@ export function defineTools(host: McpHost): ToolDef[] {
           .min(1)
           .describe('3-8 small, reviewable steps in the order they will be built. Each should leave the code compiling.'),
         decisions: z
-          .array(DecisionBlockSchema.omit({ type: true }))
+          .array(DecisionSchema)
           .optional()
           .describe('Real choices for the learner to make before you start (approach, naming, where code lives). Mark your recommendation.'),
-        narration: z.array(NarrationLineSchema).optional().describe('Short spoken overview of the approach (lines of { say, show }).'),
-        touchpoints: HighlightBlockSchema.shape.targets.optional().describe('Places in the code that will change ({ at, note }), highlighted in the editor.'),
+        do: z
+          .array(CommandSchema)
+          .optional()
+          .describe('Present the approach as a short script: open/highlight each place that will change (named highlights, color "info"), each followed by a one-sentence say.'),
       },
       claims: true,
       run: async (args) => {
@@ -346,9 +346,9 @@ export function defineTools(host: McpHost): ToolDef[] {
         "Guided task: start the next step. Takes a checkpoint (so the step's diff and revert are exact) and moves the learner to it. Optionally add blocks: a spotlight on where the code will go, short narration (lines), a decision. For agent/pair steps, then write the code and call present_change. For learner-written steps (author: you), do NOT write the code: give hints/spotlights here and wait for their submission.",
       input: {
         stepId: z.string(),
-        blocks: z.array(BlockSchema).optional().describe('Shown on the step under its summary (replaces earlier step blocks).'),
+        do: z.array(CommandSchema).optional().describe("Played on the step after its summary (replaces the step's earlier commands)."),
       },
-      run: async ({ stepId, blocks }) => {
+      run: async ({ stepId, do: blocks }) => {
         requireTaskHost(host);
         const checkpoint = await host.task!.checkpoint(`${stepId}-${Date.now()}`);
         const t = s.task.beginStep(stepId, checkpoint, blocks);
@@ -368,9 +368,9 @@ export function defineTools(host: McpHost): ToolDef[] {
         "Guided task: show the step's change to the learner. Nautilus computes the diff since begin_step and highlights it in the editor. Pass blocks explaining it: narration lines (say/show) on what changed and why, optionally a spotlight on the key part and a quick quiz. For pair steps, explain the TODOs the learner must complete. Then STOP and wait for change_approved / changes_requested / step_reverted (or your_change_submitted for pair steps).",
       input: {
         stepId: z.string(),
-        blocks: z.array(BlockSchema).optional().describe('Explanation shown on the step (replaces earlier step blocks).'),
+        do: z.array(CommandSchema).optional().describe("The explanation as a script (replaces the step's earlier commands)."),
       },
-      run: async ({ stepId, blocks }) => {
+      run: async ({ stepId, do: blocks }) => {
         requireTaskHost(host);
         const step = s.walkthrough?.steps.find((x) => x.id === stepId);
         const from = step?.task?.checkpoint;
@@ -412,15 +412,14 @@ export function defineTools(host: McpHost): ToolDef[] {
       description:
         'Guided task: all steps are done. Adds a wrap-up step with the whole change since the plan was approved, your short narrated summary (what was built, how it fits, what to watch), optionally a 1-2 question quiz on the new code, and a PR description the learner can copy.',
       input: {
-        narration: z.array(NarrationLineSchema).optional(),
-        blocks: z.array(BlockSchema).optional().describe('E.g. a quiz on the new code, a command to run the tests.'),
+        do: z.array(CommandSchema).optional().describe('The wrap-up script: highlights + says summarizing the work, e.g. a quiz on the new code, a run button for the tests.'),
         prDescription: z.string().describe('PR description in Markdown: summary, changes, how to test.'),
       },
-      run: async ({ narration, blocks, prDescription }) => {
+      run: async ({ do: commands, prDescription }) => {
         requireTaskHost(host);
         const baseline = s.walkthrough?.task?.baseline;
         const d = baseline ? await host.task!.diff(baseline) : undefined;
-        s.task.finish({ narration, blocks, prDescription }, d && baseline ? { from: baseline, files: d.files } : undefined);
+        s.task.finish({ do: commands, prDescription }, d && baseline ? { from: baseline, files: d.files } : undefined);
         const file = await host.task!.saveTask();
         return { file, files: d?.files.map((f) => f.path) };
       },
@@ -460,12 +459,12 @@ export function defineTools(host: McpHost): ToolDef[] {
       description: 'Give the learner feedback on an exercise submission (from an exercise_submitted event).',
       input: {
         stepId: z.string(),
-        blockIndex: z.number().int().min(0),
+        command: z.number().int().min(0).describe('`command` from the event: the index in the step\'s `do`.'),
         passed: z.boolean(),
         feedback: z.string().describe('Markdown feedback: what is good, what is wrong, a nudge (not the full answer) if failed.'),
       },
-      run: async ({ stepId, blockIndex, passed, feedback }) => {
-        s.gradeExercise(stepId, blockIndex, passed, feedback);
+      run: async ({ stepId, command, passed, feedback }) => {
+        s.gradeExercise(stepId, command, passed, feedback);
         return { ok: true };
       },
     },
@@ -474,25 +473,26 @@ export function defineTools(host: McpHost): ToolDef[] {
       description: 'Grade a free-text quiz answer (from a quiz_answered event with needsGrading: true). Can also override choice quizzes.',
       input: {
         stepId: z.string(),
-        blockIndex: z.number().int().min(0),
+        command: z.number().int().min(0).describe('`command` from the event: the index in the step\'s `do`.'),
         correct: z.boolean(),
         feedback: z.string().optional().describe('Markdown feedback.'),
       },
-      run: async ({ stepId, blockIndex, correct, feedback }) => {
-        s.gradeQuiz(stepId, blockIndex, correct, feedback);
+      run: async ({ stepId, command, correct, feedback }) => {
+        s.gradeQuiz(stepId, command, correct, feedback);
         return { ok: true };
       },
     },
     {
       name: 'answer_question',
       description:
-        'Answer a question the learner typed in the panel (user_question event) in a few sentences; shown under the question. If the answer needs code shown or more depth (or wantsDetour is true), build a detour with add_detour (questionId, answer) instead.',
+        "Answer a question the learner typed (user_question event). The answer goes into the step's discussion under the question, and `do` commands run right away, so you can point at code while answering: [{ \"highlight\": { \"path\": \"src/a.ts\", \"match\": \"retry(\" } }, { \"say\": \"This is the retry.\" }]. If it needs more depth or a quiz (or wantsDetour is true), build a detour with add_detour (questionId, answer) instead.",
       input: {
         questionId: z.string(),
-        answer: z.string().describe('Markdown answer.'),
+        answer: z.string().describe('Markdown answer, a few sentences.'),
+        do: z.array(CommandSchema).optional().describe('Commands run as the answer arrives: open, highlight, clear, scroll, say, wait, markdown.'),
       },
-      run: async ({ questionId, answer }) => {
-        s.answerQuestion(questionId, answer);
+      run: async ({ questionId, answer, do: commands }) => {
+        s.answerQuestion(questionId, answer, commands);
         return { ok: true };
       },
     },

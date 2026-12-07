@@ -9,17 +9,23 @@
  */
 import { SessionEvent } from './events';
 import {
-  Block,
   ChangedFile,
-  DecisionBlock,
+  Command,
+  Decision,
   NormalizedStep,
   NormalizedWalkthrough,
   StepTask,
   TaskAuthor,
   TaskStatus,
   WalkthroughValidationError,
-  parseBlocks,
+  kindOf,
+  parseCommands,
 } from './schema';
+
+/** The decision commands of a step. */
+function decisionsOf(step: NormalizedStep | undefined): Decision[] {
+  return (step?.do ?? []).flatMap((c) => (kindOf(c) === 'decision' ? [(c as { decision: Decision }).decision] : []));
+}
 
 export const PLAN_STEP_ID = 'plan';
 export const WRAPUP_STEP_ID = 'wrap-up';
@@ -30,10 +36,8 @@ export interface PlanInput {
   acceptance?: string[];
   steps: { id: string; title: string; author?: TaskAuthor; summary: string; files?: string[] }[];
   decisions?: unknown[];
-  /** Narration of the approach (lines: { say, show? }). */
-  narration?: unknown[];
-  /** Places that will change: highlight targets ({ at, note }). */
-  touchpoints?: unknown[];
+  /** Commands presenting the approach: highlights of the places that will change, and says. */
+  do?: unknown[];
 }
 
 export interface Change {
@@ -104,7 +108,7 @@ export class TaskOps {
       id: PLAN_STEP_ID,
       title: 'Plan',
       task: { role: 'plan' },
-      blocks: this.planBlocks(input),
+      do: this.planCommands(input),
     };
     const newSteps: NormalizedStep[] = input.steps
       .filter((st) => !keptIds.has(st.id))
@@ -112,7 +116,7 @@ export class TaskOps {
         id: st.id,
         title: st.title,
         task: { role: 'build', author: st.author ?? 'agent', status: 'planned', summary: st.summary, files: st.files },
-        blocks: [{ type: 'markdown', text: st.summary }],
+        do: [{ markdown: st.summary }],
       }));
     // Keep the order of the input; started steps stay where the plan puts them (or first if dropped from it).
     const byId = new Map([...keep, ...newSteps].map((s) => [s.id, s]));
@@ -132,7 +136,7 @@ export class TaskOps {
       return { created: false, stepIds: ordered.map((s) => s.id) };
     }
     this.c.start({
-      version: 1,
+      version: 2,
       title: input.title,
       task: { brief: input.brief, acceptance: input.acceptance, phase: 'planning', decisions: {} },
       steps: [planStep, ...ordered],
@@ -140,21 +144,12 @@ export class TaskOps {
     return { created: true, stepIds: ordered.map((s) => s.id) };
   }
 
-  private planBlocks(input: PlanInput): Block[] {
-    const blocks: unknown[] = [
-      {
-        type: 'markdown',
-        text: `${input.brief}${input.acceptance?.length ? `\n\n**Done when**\n${input.acceptance.map((a) => `- ${a}`).join('\n')}` : ''}`,
-      },
-    ];
-    if (input.narration?.length) {
-      blocks.push({ type: 'narrate', lines: input.narration });
-    }
-    if (input.touchpoints?.length) {
-      blocks.push({ type: 'highlight', targets: input.touchpoints, dim: 0.3 });
-    }
-    blocks.push(...(input.decisions ?? []).map((d) => ({ type: 'decision', ...(d as object) })));
-    return parseBlocks(blocks);
+  private planCommands(input: PlanInput): Command[] {
+    return parseCommands([
+      { markdown: `${input.brief}${input.acceptance?.length ? `\n\n**Done when**\n${input.acceptance.map((a) => `- ${a}`).join('\n')}` : ''}` },
+      ...(input.do ?? []),
+      ...(input.decisions ?? []).map((d) => ({ decision: d })),
+    ]);
   }
 
   setAuthor(stepId: string, author: TaskAuthor): void {
@@ -167,17 +162,17 @@ export class TaskOps {
   }
 
   /** Decisions of the plan step that are still unanswered. */
-  openDecisions(): DecisionBlock[] {
+  openDecisions(): Decision[] {
     const plan = this.c.wt()?.steps.find((s) => s.id === PLAN_STEP_ID);
     const answers = this.task?.decisions ?? {};
-    return (plan?.blocks ?? []).filter((b): b is DecisionBlock => b.type === 'decision' && !answers[b.id]);
+    return decisionsOf(plan).filter((d) => !answers[d.id]);
   }
 
   /** Record a decision (any step). Outside the plan, the agent is told right away. */
   answerDecision(stepId: string, decisionId: string, answer: DecisionAnswer): void {
     const wt = this.require();
     const step = wt.steps.find((s) => s.id === stepId);
-    const block = step?.blocks.find((b): b is DecisionBlock => b.type === 'decision' && b.id === decisionId);
+    const block = decisionsOf(step).find((d) => d.id === decisionId);
     if (!step || !block) {
       throw new WalkthroughValidationError(`No decision "${decisionId}" on step "${stepId}".`);
     }
@@ -208,7 +203,7 @@ export class TaskOps {
     }
     t.phase = 'building';
     t.baseline ??= baseline;
-    const planIds = new Set(this.c.wt()!.steps.find((s) => s.id === PLAN_STEP_ID)?.blocks.flatMap((b) => (b.type === 'decision' ? [b.id] : [])));
+    const planIds = new Set(decisionsOf(this.c.wt()!.steps.find((s) => s.id === PLAN_STEP_ID)).map((d) => d.id));
     this.c.push({
       type: 'plan_approved',
       decisions: Object.entries(t.decisions ?? {})
@@ -232,7 +227,7 @@ export class TaskOps {
   // ------------------------------------------------------------------ build
 
   /** Agent starts a step: checkpoint taken by the caller, learner is taken there. */
-  beginStep(stepId: string, checkpoint: string, blocks?: unknown[]): StepTask {
+  beginStep(stepId: string, checkpoint: string, commands?: unknown[]): StepTask {
     const t = this.requireTask();
     if (t.phase === 'planning') {
       throw new WalkthroughValidationError('The plan has not been approved yet; wait for the plan_approved message.');
@@ -246,15 +241,15 @@ export class TaskOps {
     task.checkpoint = checkpoint;
     task.change = undefined;
     task.status = task.author === 'you' ? 'your_turn' : 'agent_working';
-    if (blocks) {
-      st.blocks = [{ type: 'markdown', text: task.summary ?? '' }, ...parseBlocks(blocks)];
+    if (commands) {
+      st.do = [{ markdown: task.summary ?? '' }, ...parseCommands(commands)];
     }
     this.c.show(stepId);
     return task;
   }
 
   /** Agent finished writing: the step now shows the change for review (or for the learner to complete). */
-  presentChange(stepId: string, change: Change, blocks?: unknown[]): StepTask {
+  presentChange(stepId: string, change: Change, commands?: unknown[]): StepTask {
     const st = this.buildStep(stepId);
     const task = st.task!;
     if (task.status !== 'agent_working') {
@@ -262,8 +257,8 @@ export class TaskOps {
     }
     task.change = change;
     task.status = task.author === 'pair' ? 'your_turn' : 'awaiting_review';
-    if (blocks) {
-      st.blocks = [{ type: 'markdown', text: task.summary ?? '' }, ...parseBlocks(blocks)];
+    if (commands) {
+      st.do = [{ markdown: task.summary ?? '' }, ...parseCommands(commands)];
     }
     this.c.show(stepId);
     return task;
@@ -356,7 +351,7 @@ export class TaskOps {
   }
 
   /** Wrap-up: summary, whole-task change, PR description. */
-  finish(input: { narration?: unknown[]; blocks?: unknown[]; prDescription?: string }, change?: Change): NormalizedStep {
+  finish(input: { do?: unknown[]; prDescription?: string }, change?: Change): NormalizedStep {
     const wt = this.require();
     const t = this.requireTask();
     const open = this.buildSteps().filter((s) => s.task!.status !== 'done');
@@ -365,8 +360,7 @@ export class TaskOps {
     }
     t.phase = 'done';
     t.prDescription = input.prDescription;
-    const blocks = parseBlocks([...(input.narration?.length ? [{ type: 'narrate', lines: input.narration }] : []), ...(input.blocks ?? [])]);
-    const step: NormalizedStep = { id: WRAPUP_STEP_ID, title: 'Wrap-up', task: { role: 'wrapup', change }, blocks };
+    const step: NormalizedStep = { id: WRAPUP_STEP_ID, title: 'Wrap-up', task: { role: 'wrapup', change }, do: parseCommands(input.do ?? []) };
     const i = wt.steps.findIndex((s) => s.id === WRAPUP_STEP_ID);
     if (i >= 0) {
       wt.steps[i] = step;

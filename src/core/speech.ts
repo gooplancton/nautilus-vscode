@@ -104,90 +104,6 @@ export function splitForSpeech(text: string, max = MAX_CHUNK): string[] {
 }
 
 /**
- * One subtitle line and what is actually said for it. Captions keep inline
- * Markdown (e.g. `code`) for display; speech is the speakable version.
- */
-export interface Segment {
-  caption: string;
-  speech: string;
-  /** First sentence of a paragraph. */
-  paragraph: boolean;
-  /** Diagram nodes to emphasize while it's spoken. */
-  nodes?: string[];
-  /** Code to highlight inside the spotlight while it's spoken. */
-  focus?: { path?: string; symbol?: string; match?: string; endMatch?: string; lines?: [number, number]; side?: 'old' | 'new' };
-}
-
-export interface NarrationPlan {
-  segments: Segment[];
-  /**
-   * The captions reconstruct the displayed text (prose only), so the panel can
-   * render it sentence by sentence and highlight the one being spoken.
-   */
-  inline: boolean;
-}
-
-/** Markdown that doesn't survive being cut into sentences. */
-const BLOCK_SYNTAX = /```|^\s{0,3}(#{1,6}\s|[-*+]\s|\d+\.\s|>|\|)|!\[/m;
-
-/**
- * Split a narration block into synchronized caption/speech segments.
- * With a `speech` override, the captions are the override's sentences.
- */
-export function narrationSegments(text: string, speech?: string): NarrationPlan {
-  if (speech?.trim()) {
-    return {
-      inline: false,
-      segments: paragraphs(speech).flatMap((p) => splitSentences(p).map((s, i) => ({ caption: s, speech: s, paragraph: i === 0 }))),
-    };
-  }
-  const inline = !BLOCK_SYNTAX.test(text);
-  const captionSource = inline
-    ? text
-    : text
-        .replace(/```[\s\S]*?```/g, '\n\n(see the code block)\n\n')
-        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-        .replace(/^[ \t]*\|.*\|[ \t]*$/gm, '')
-        .replace(/^[ \t]{0,3}#{1,6}[ \t]+(.*)$/gm, '\n$1\n') // a heading is its own caption
-        .replace(/^[ \t]*([-*+]|\d+\.)[ \t]+/gm, '\n') // so is each list item
-        .replace(/^[ \t]*>[ \t]?/gm, '');
-  const segments = paragraphs(captionSource).flatMap((p) =>
-    splitSentences(p).map((caption, i) => ({ caption, speech: toSpeech(caption), paragraph: i === 0 })),
-  );
-  return { inline, segments: segments.filter((s) => s.speech.trim()) };
-}
-
-/** A narrate block, in either form. */
-export interface NarrateLike {
-  text?: string;
-  speech?: string;
-  lines?: { say: string; show?: string; paragraph?: boolean; nodes?: string[]; at?: Segment['focus'] }[];
-}
-
-/**
- * Segments for a narrate block. With `lines`, each line is one segment: the
- * author wrote `say` for the voice and `show` for the eyes, so they are used
- * as given (only Markdown symbols are stripped from `say`).
- */
-export function narrationPlan(b: NarrateLike): NarrationPlan {
-  if (b.lines?.length) {
-    return {
-      inline: true,
-      segments: b.lines
-        .filter((l) => l.say.trim())
-        .map((l, i) => ({
-          caption: (l.show ?? l.say).trim(),
-          speech: plainSpeech(l.say),
-          paragraph: i === 0 || !!l.paragraph,
-          ...(l.nodes?.length ? { nodes: l.nodes } : {}),
-          ...(l.at ? { focus: l.at } : {}),
-        })),
-    };
-  }
-  return narrationSegments(b.text ?? '', b.speech);
-}
-
-/**
  * Identifiers worth looking for in the code while a subtitle is shown: one
  * group per inline code span of the caption, most specific first
  * ("`OrderService.submit()`" → ["OrderService.submit", "submit"]).
@@ -209,24 +125,11 @@ export function captionIdentifiers(caption: string): string[][] {
   return groups;
 }
 
-/** A trace block's hops as narration: one segment per hop (spoken while it is spotlighted). */
-export function traceSegments(hops: { at: { path: string; symbol?: string }; say?: string; show?: string }[]): Segment[] {
-  return hops.map((h, i) => {
-    const label = h.at.symbol ? `\`${h.at.symbol}\`` : `\`${h.at.path.split('/').pop()}\``;
-    const caption = (h.show ?? h.say ?? label).trim();
-    return { caption, speech: h.say ? plainSpeech(h.say) : toSpeech(caption), paragraph: i === 0 };
-  });
-}
-
-/** History revisions: authored say/show, else the commit's own caption and speech. */
-export function historySegments(revs: { say?: string; show?: string; caption: string; speech: string }[]): Segment[] {
-  return revs.map((r, i) => {
-    const caption = (r.show ?? r.say ?? r.caption).trim();
-    return { caption, speech: r.say ? plainSpeech(r.say) : r.show ? toSpeech(r.show) : r.speech, paragraph: i === 0 };
-  });
-}
-
 /** Authored speech: drop Markdown syntax but don't rewrite words. */
+export function sayToSpeech(say: string): string {
+  return plainSpeech(say);
+}
+
 function plainSpeech(say: string): string {
   return say
     .replace(/`([^`]+)`/g, '$1')
@@ -234,13 +137,6 @@ function plainSpeech(say: string): string {
     .replace(/(\*\*|__|\*|~~)(.+?)\1/g, '$2')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-function paragraphs(text: string): string[] {
-  return text
-    .split(/\n\s*\n/)
-    .map((p) => p.trim())
-    .filter(Boolean);
 }
 
 function hardSplit(s: string, max: number): string[] {

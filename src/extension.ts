@@ -2,14 +2,14 @@ import MarkdownIt from 'markdown-it';
 import * as vscode from 'vscode';
 import { McpHost, RunningMcpServer, startMcpServer } from './core/mcpServer';
 import {
-  Block,
-  DiffFocus,
-  ExerciseBlock,
-  HistoryBlock,
+  Command,
+  ExerciseCommand,
   Location,
+  NormalizedStep,
   NormalizedWalkthrough,
-  QuizBlock,
+  SayCommand,
   WalkthroughValidationError,
+  kindOf,
   parseWalkthrough,
   serializeWalkthrough,
 } from './core/schema';
@@ -22,12 +22,23 @@ import { PanelMessage, WalkthroughPanel } from './vscode/panel';
 import { codeColumn } from './vscode/columns';
 import { Spotlight } from './vscode/spotlight';
 import { EngineStatus } from './tts/kokoro';
-import { NarrationPlan, Segment, captionIdentifiers, historySegments, narrationPlan, traceSegments } from './core/speech';
-import { LineRevision, mapRange } from './core/linehistory';
+import { captionIdentifiers, sayToSpeech } from './core/speech';
+import {
+  Effects,
+  Expanded,
+  HistorySource,
+  Player,
+  SCENE_KINDS,
+  applyScene,
+  expandCommands,
+  lintWalkthrough,
+  sceneAt,
+  spokenLines,
+} from './core/player';
+import { Stage } from './vscode/stage';
 import { NarrationFocus, findWords } from './vscode/focus';
 import { partsView } from './core/parts';
 import { PinView, pinView, shortSha, walkthroughPaths } from './core/pin';
-import { ResolvedRange } from './task/checkpoints';
 import { runKokoroSetup } from './vscode/kokoroSetup';
 import { CHECKPOINT_SCHEME, ChangeDecorations, CheckpointContentProvider, openStepDiff } from './vscode/changes';
 import { GitCheckpoints } from './task/checkpoints';
@@ -60,25 +71,21 @@ class Controller implements vscode.Disposable, McpHost {
   private terminal?: vscode.Terminal;
   private disposables: vscode.Disposable[] = [];
 
-  /** Resolved locations of spotlight/highlight blocks of the current step, by block index. */
-  private locs = new Map<number, LocState[]>();
-  /** Trace blocks of the current step: resolved hops and the hop shown. */
-  private traces = new Map<number, { hops: LocState[]; current: number }>();
-  private traceTimer?: ReturnType<typeof setInterval>;
-  /** Diff blocks of the current step. */
-  private diffs = new Map<number, DiffView>();
-  /** History blocks of the current step: the revisions and the one shown. */
-  private histories = new Map<number, HistoryView>();
+  /** Renders player scenes in the editor. */
+  private readonly stage: Stage;
+  /** Plays the current step's commands. */
+  private readonly player: Player;
+  /** The current step's expanded commands. */
+  /** An agent's discussion commands are playing. */
+  private asidePlaying = false;
+  private progressTimer?: ReturnType<typeof setTimeout>;
   private activation = 0;
-  private speaking = false;
   private lastWalkthrough?: NormalizedWalkthrough;
   private files: string[] = [];
   private readonly changeDecorations = new ChangeDecorations();
   private readonly narrationFocus = new NarrationFocus();
   /** The learner switched the spotlight off for this step. */
   private spotlightOff = false;
-  /** Resolved `at` of narration lines of the current step, by "block/line". */
-  private lineFocus = new Map<string, ResolvedLocation>();
   private checkpoints?: GitCheckpoints;
   private gitReady = false;
   /** The loaded walkthrough's pinned commit vs what is checked out. */
@@ -103,6 +110,8 @@ class Controller implements vscode.Disposable, McpHost {
   constructor(private readonly ctx: vscode.ExtensionContext) {
     this.tts = createTts(readTtsConfig(), this.ttsEnv());
     this.panel = new WalkthroughPanel(ctx.extensionUri, (m) => void this.onPanelMessage(m).catch((e) => this.showError(e)));
+    this.stage = new Stage(this.spotlight, () => (this.gitReady ? this.checkpoints : undefined), (m) => this.log(m));
+    this.player = new Player(this.effects());
     this.disposables.push(
       this.out,
       this.spotlight,
@@ -133,6 +142,12 @@ class Controller implements vscode.Disposable, McpHost {
         }
       }),
     );
+    this.session.onProgress(() => this.scheduleProgressWrite());
+    this.session.onDiscussion((stepId, entry) => {
+      if (stepId === this.session.currentStep?.id && entry.do?.length) {
+        void this.runAside(entry.do);
+      }
+    });
     this.session.onChange((kind) => {
       if (kind === 'activate') {
         void this.activateStep();
@@ -471,12 +486,8 @@ class Controller implements vscode.Disposable, McpHost {
 
   private async activateStep(): Promise<void> {
     const token = ++this.activation;
-    this.tts.stop();
-    this.speaking = false;
-    this.showCaption(undefined);
-    this.spotlight.clear();
-    this.locs.clear();
-    this.lineFocus.clear();
+    this.player.stop();
+    this.cancelSleep();
     this.narrationFocus.clear();
     if (this.spotlightOff) {
       // Back on for every new step.
@@ -484,19 +495,19 @@ class Controller implements vscode.Disposable, McpHost {
       this.spotlight.setEnabled(true);
       this.narrationFocus.setEnabled(true);
     }
-    this.traces.clear();
-    this.diffs.clear();
-    this.histories.clear();
-    clearInterval(this.traceTimer);
 
     const wt = this.session.walkthrough;
     void vscode.commands.executeCommand('setContext', 'nautilus.active', !!wt);
     const wtChanged = wt !== this.lastWalkthrough;
     if (wtChanged) {
       this.lastWalkthrough = wt;
+      this.stage.reset();
       if (wt) {
         this.panel.reveal();
         void this.maybeOfferKokoro();
+        for (const l of lintWalkthrough(wt)) {
+          this.log(`Style: ${l}`);
+        }
       }
       this.pin = undefined;
       void this.refreshPin();
@@ -506,139 +517,236 @@ class Controller implements vscode.Disposable, McpHost {
       void this.bridge?.setLink(stored, { announce: !!stored });
     }
     this.pendingUserLoad = false;
+    this.stage.newStep();
     const step = this.session.currentStep;
     if (!wt || !step) {
+      this.player.load([], 0);
+      this.spotlight.clear();
       this.render();
       return;
     }
-
-    let reveal: ResolvedLocation | undefined;
-    for (const [i, block] of step.blocks.entries()) {
-      if (block.type === 'spotlight') {
-        const targets = Array.isArray(block.at) ? block.at : [block.at];
-        const states = await Promise.all(targets.map((t, ti) => this.resolve(t, ti === 0 ? block.note : undefined)));
-        const ok = states.flatMap((s) => (s.resolved ? [s.resolved] : []));
-        this.spotlight.spotlight(ok, block.dim ?? 0.3, block.note);
-        reveal ??= ok[0];
-        this.locs.set(i, states);
-      } else if (block.type === 'highlight') {
-        const states = await Promise.all(block.targets.map((t) => this.resolve(t.at, t.note)));
-        this.spotlight.highlight(states.flatMap((s) => (s.resolved ? [{ loc: s.resolved, note: s.note }] : [])), block.dim);
-        if (block.reveal !== false) {
-          reveal ??= states.find((s) => s.resolved)?.resolved;
-        }
-        this.locs.set(i, states);
-      } else if (block.type === 'exercise') {
-        await this.exercises.snapshot(`${step.id}/${i}`, block.files);
-      } else if (block.type === 'trace') {
-        const hops = await Promise.all(block.hops.map((hp, n) => this.resolve(hp.at, hp.show ? undefined : `hop ${n + 1}`)));
-        this.traces.set(i, { hops, current: 0 });
-        if (!reveal && hops[0]?.resolved) {
-          this.spotlight.spotlight([hops[0].resolved], 0.3, `1/${hops.length}`);
-          reveal = hops[0].resolved;
-        }
-      } else if (block.type === 'diff') {
-        // Opening the diff editor is the "spotlight" of a diff step (unless something else is spotlighted).
-        const openIt = block.open !== false && !reveal && !this.diffOpened();
-        await this.loadDiff(i, block, openIt);
-      } else if (block.type === 'history') {
-        await this.loadHistory(i, block);
-        if (!reveal && !this.diffOpened() && this.histories.get(i)?.revisions.length) {
-          await this.showHop(i, 0);
-          this.histories.get(i)!.opened = true;
-        }
-      }
-      if (token !== this.activation) {
-        return; // user moved on meanwhile
+    for (const [i, c] of step.do.entries()) {
+      if (kindOf(c) === 'exercise') {
+        await this.exercises.snapshot(`${step.id}/${i}`, (c as ExerciseCommand).exercise.files);
       }
     }
-    await this.resolveLineFocus(step, token);
+    let list: Expanded[];
+    try {
+      list = await expandCommands(step.do, this.historySource());
+    } catch (e) {
+      this.log(`Couldn't prepare the step: ${(e as Error).message}`);
+      list = [];
+    }
     if (token !== this.activation) {
-      return;
+      return; // the learner moved on meanwhile
     }
+    this.player.load(list, this.session.revealedIn(step));
 
-    // Guided task step: highlight its change in the editor, and show it if nothing else is spotlighted.
+    // Guided task step: mark its change in the editor.
     const change = step.task?.change;
     const live = ['awaiting_review', 'your_turn', 'agent_reviewing'].includes(step.task?.status ?? '');
     this.changeDecorations.set(live ? change?.files : undefined);
     if (step.task?.status === 'your_turn') {
       this.refreshLiveChange();
     }
-    // Nothing spotlighted by the agent: the change itself is the spotlight.
-    if (live && change && !step.blocks.some((b) => b.type === 'spotlight' || (b.type === 'highlight' && b.dim !== undefined))) {
-      const targets: ResolvedLocation[] = [];
-      for (const f of change.files) {
-        if (f.status === 'deleted') {
-          continue;
-        }
-        for (const [a, b] of f.addedRanges ?? []) {
-          targets.push({ location: { path: f.path, lines: [a, b] }, uri: toUri(f.path), range: new vscode.Range(a - 1, 0, b - 1, Number.MAX_SAFE_INTEGER), resolvedBy: 'lines' });
-        }
-      }
-      if (targets.length) {
-        this.spotlight.spotlight(targets, 0.3);
-      }
-    }
-    if (!reveal && live && change) {
-      const first = this.changeDecorations.first(change.files);
-      if (first) {
-        try {
-          reveal = await resolveLocation({ path: first.path, lines: [first.line, first.line] });
-        } catch {
-          // file gone
-        }
-      }
-    }
-    if (reveal) {
-      await this.spotlight.reveal(reveal);
-    }
+    this.render();
+    await this.player.enter({ autoplay: vscode.workspace.getConfiguration('nautilus.tts').get('autoplay', true) });
     if (token !== this.activation) {
       return;
     }
-    this.render();
-    if (vscode.workspace.getConfiguration('nautilus.tts').get('autoplay', true)) {
-      void this.speak();
+    if (!list.length && live && change) {
+      await this.showTaskChange(step);
     }
     this.prefetchNarration(wtChanged);
   }
 
-  /** Spoken text of a step's narration blocks. */
-  /** Narration plans per narrate block (cached per block object). */
-  private plans = new WeakMap<object, NarrationPlan>();
-
-  private planOf(b: Block & { type: 'narrate' }): NarrationPlan {
-    let p = this.plans.get(b);
-    if (!p) {
-      p = narrationPlan(b);
-      this.plans.set(b, p);
-    }
-    return p;
+  /** Player effects: render scenes, speak, wait. */
+  private effects(): Effects {
+    return {
+      scene: async (scene) => {
+        await this.stage.render(scene);
+        const step = this.session.currentStep;
+        if (step && !scene.highlights.length && ['awaiting_review', 'your_turn', 'agent_reviewing'].includes(step.task?.status ?? '')) {
+          await this.showTaskChange(step);
+        }
+      },
+      say: (cmd) => this.say(cmd),
+      stopSpeech: () => {
+        this.tts.stop();
+        this.cancelSleep();
+        this.narrationFocus.clear();
+      },
+      wait: (ms) => this.sleep(ms),
+      changed: () => {
+        const step = this.session.currentStep;
+        if (step) {
+          this.session.markRevealed(step, this.player.revealed, this.player.revealed >= this.player.length);
+        }
+        this.render();
+      },
+    };
   }
 
-  /** Every sentence of a step's narration, with where it is displayed. */
-  /**
-   * Narration segments of a step. Traces are hop by hop: by default only the
-   * current hop is narrated (the learner advances with Next hop); `allHops`
-   * (Play all, prefetch, or a trace with autoplay) narrates every hop.
-   */
-  private narrationOf(step: { blocks: Block[] }, sel: number | { block?: number; hop?: number; allHops?: boolean } = {}) {
-    const { block: only, hop, allHops } = typeof sel === 'number' ? { block: sel, hop: undefined, allHops: false } : sel;
-    return step.blocks.flatMap((b, block) => {
-      if (only !== undefined && block !== only) {
-        return [];
-      }
-      if (b.type === 'narrate') {
-        return hop === undefined ? this.planOf(b).segments.map((seg, local) => ({ ...seg, block, local, hop: undefined as number | undefined })) : [];
-      }
-      if (b.type === 'trace' || b.type === 'history') {
-        const segs = this.hopSegments(block, b).map((seg, local) => ({ ...seg, block, local, hop: local as number | undefined }));
-        if (hop !== undefined) {
-          return segs.filter((x) => x.hop === hop);
+  /** A live guided-task change is the spotlight when the step's commands light nothing. */
+  private async showTaskChange(step: NormalizedStep): Promise<void> {
+    const change = step.task?.change;
+    if (!change) {
+      return;
+    }
+    const targets: ResolvedLocation[] = [];
+    for (const f of change.files) {
+      if (f.status !== 'deleted') {
+        for (const [a, b] of f.addedRanges ?? []) {
+          targets.push(linesAt(toUri(f.path), f.path, [a, b]));
         }
-        return allHops || b.autoplay ? segs : segs.filter((x) => x.hop === (this.tour(block)?.current ?? 0));
       }
-      return [];
+    }
+    if (targets.length) {
+      this.spotlight.spotlight(targets, 0.3);
+      await this.spotlight.reveal(targets[0]);
+    }
+  }
+
+  /** Speak one say command (or wait a reading delay without a voice), following the code it talks about. */
+  private async say(cmd: SayCommand): Promise<void> {
+    void this.followCode(cmd);
+    try {
+      if (this.tts.name === 'off') {
+        const words = (cmd.show ?? cmd.say).length;
+        await this.sleep(Math.max(1500, words * 60));
+      } else {
+        await this.tts.speak([sayToSpeech(cmd.say)]);
+      }
+    } finally {
+      this.narrationFocus.clear();
+    }
+  }
+
+  private sleepCancel?: () => void;
+
+  /** A delay that ends early when playback stops. */
+  private sleep(ms: number): Promise<void> {
+    this.cancelSleep();
+    return new Promise((resolve) => {
+      const t = setTimeout(done, ms);
+      const self = this;
+      function done() {
+        clearTimeout(t);
+        if (self.sleepCancel === done) {
+          self.sleepCancel = undefined;
+        }
+        resolve();
+      }
+      this.sleepCancel = done;
     });
+  }
+
+  private cancelSleep(): void {
+    this.sleepCancel?.();
+  }
+
+  /** The reading cursor: what the sentence talks about, highlighted while it's spoken. */
+  private async followCode(cmd: SayCommand): Promise<void> {
+    const mode = vscode.workspace.getConfiguration('nautilus.narration').get<'auto' | 'authored' | 'off'>('followCode', 'auto');
+    if (mode === 'off') {
+      return;
+    }
+    if (cmd.at) {
+      const loc = await this.stage.resolveFocus(cmd.at);
+      if (loc) {
+        this.narrationFocus.show(loc.uri, [loc.range], 'lines');
+      }
+      return;
+    }
+    const groups = mode === 'auto' ? captionIdentifiers(cmd.show ?? '') : [];
+    if (!groups.length) {
+      return;
+    }
+    for (const scope of this.stage.scopes()) {
+      const doc = await vscode.workspace.openTextDocument(scope.uri);
+      const words = findWords(doc, scope.range, groups);
+      if (words.length) {
+        this.narrationFocus.show(scope.uri, words, 'words');
+        return;
+      }
+    }
+  }
+
+  /** Run an agent's discussion commands now (an aside: the step's own scene comes back on Next). */
+  private async runAside(cmds: Command[]): Promise<void> {
+    this.player.stop();
+    const token = this.activation;
+    let scene = sceneAt(this.player.list, this.player.position);
+    this.asidePlaying = true;
+    this.render();
+    try {
+      for (const c of cmds) {
+        if (token !== this.activation || !this.asidePlaying) {
+          return;
+        }
+        const k = kindOf(c);
+        if (SCENE_KINDS.has(k)) {
+          scene = applyScene(scene, c);
+          await this.stage.render(scene);
+        } else if (k === 'say') {
+          await this.say(c as SayCommand);
+        } else if (k === 'wait') {
+          await this.sleep((c as { wait: number }).wait);
+        }
+      }
+    } finally {
+      this.asidePlaying = false;
+      this.render();
+    }
+  }
+
+  private historySource(): HistorySource | undefined {
+    const cp = this.checkpoints;
+    if (!cp || !this.gitReady) {
+      return undefined;
+    }
+    return {
+      lines: async (at) => {
+        const r = await resolveLocation(at);
+        return [r.range.start.line + 1, r.range.end.line + 1];
+      },
+      lineHistory: (p, l) => cp.lineHistory(p, l),
+      resolveCommit: (r) => cp.resolveCommit(r),
+      commitInfo: async (sha) => (await cp.resolveRange(sha).catch(() => undefined))?.commits[0],
+    };
+  }
+
+  /** Write `reached` and the discussions into the walkthrough file (only those fields). */
+  private scheduleProgressWrite(): void {
+    clearTimeout(this.progressTimer);
+    this.progressTimer = setTimeout(() => void this.writeProgress().catch((e) => this.log(`Couldn't save progress: ${(e as Error).message}`)), 800);
+  }
+
+  private async writeProgress(): Promise<void> {
+    const wt = this.session.walkthrough;
+    const file = this.session.filePath;
+    if (!wt || !file || wt.task) {
+      return; // guided tasks save the whole file themselves
+    }
+    const uri = vscode.Uri.file(file);
+    const raw = JSON.parse(Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8')) as {
+      reached?: unknown;
+      steps?: { id?: string; discussion?: unknown }[];
+    };
+    const before = JSON.stringify(raw);
+    if (wt.reached) {
+      raw.reached = wt.reached;
+    }
+    for (const st of raw.steps ?? []) {
+      const live = wt.steps.find((x) => x.id === st.id);
+      if (live?.discussion?.length) {
+        st.discussion = live.discussion;
+      }
+    }
+    const after = JSON.stringify(raw, null, 2);
+    if (JSON.stringify(raw) !== before) {
+      await vscode.workspace.fs.writeFile(uri, Buffer.from(`${after}\n`, 'utf8'));
+    }
   }
 
   /**
@@ -653,7 +761,7 @@ class Controller implements vscode.Disposable, McpHost {
     if (!tts.prefetch || mode === 'off' || !wt || !step) {
       return;
     }
-    const upcoming: typeof wt.steps = [];
+    const upcoming: typeof wt.steps = [step];
     // Next step on the path the learner is on, plus the side trips offered here.
     try {
       upcoming.push(wt.steps[this.session.resolveTarget('next')]);
@@ -665,7 +773,7 @@ class Controller implements vscode.Disposable, McpHost {
       upcoming.push(...wt.steps);
     }
     for (const st of upcoming) {
-      const sentences = st ? this.narrationOf(st, { allHops: true }).map((x) => x.speech) : [];
+      const sentences = st ? spokenLines(st.do) : [];
       if (sentences.length) {
         tts.prefetch(sentences);
       }
@@ -728,416 +836,29 @@ class Controller implements vscode.Disposable, McpHost {
     }
   }
 
-  private async speak(sel?: number | { block?: number; hop?: number; allHops?: boolean }): Promise<void> {
-    const step = this.session.currentStep;
-    if (!step) {
+  /** Next / Back inside the step first (beats), then across steps. */
+  private async navigate(target: 'next' | 'prev' | number): Promise<void> {
+    const s = this.session;
+    if (!s.walkthrough?.steps.length) {
       return;
     }
-    const segs = this.narrationOf(step, sel);
-    if (!segs.length) {
+    this.asidePlaying = false;
+    if (target === 'next' && (await this.player.next())) {
       return;
     }
-    const token = this.activation;
-    this.speaking = true;
-    this.render();
-    const captions = vscode.workspace.getConfiguration('nautilus.subtitles').get('enabled', true) && this.tts.name !== 'off';
-    try {
-      await this.tts.speak(
-        segs.map((x) => x.speech),
-        {
-          onSegment: (i) => {
-            const seg = segs[i];
-            if (token !== this.activation || !seg) {
-              return;
-            }
-            if (seg.hop !== undefined) {
-              void this.showHop(seg.block, seg.hop).then(() => this.followCode(seg));
-            } else {
-              void this.followCode(seg);
-            }
-            if (captions) {
-              this.showCaption(seg);
-            }
-          },
-        },
-      );
-    } finally {
-      if (token === this.activation) {
-        this.speaking = false;
-        this.showCaption(undefined);
-        this.narrationFocus.clear();
-        this.render();
-      }
-    }
-  }
-
-  /** The sentence being spoken, highlighted in the panel (or shown under it when the narration isn't displayed as sentences). */
-  private showCaption(seg?: { caption: string; block: number; local: number; nodes?: string[] }): void {
-    this.panel.post({
-      kind: 'caption',
-      caption: seg ? { block: seg.block, seg: seg.local, nodes: seg.nodes, html: this.md.renderInline(seg.caption) } : null,
-    });
-  }
-
-  /** The step's main spotlighted code (first spotlight target, else first highlight target). */
-  private primarySpot(): ResolvedLocation | undefined {
-    for (const key of [...this.locs.keys()].sort((a, b) => a - b)) {
-      const hit = this.locs.get(key)?.find((x) => x.resolved)?.resolved;
-      if (hit) {
-        return hit;
-      }
-    }
-    return this.diffSpots()[0]?.focus.loc;
-  }
-
-  /** Resolve the `at` of the step's narration lines up front (no lag when a line starts). */
-  private async resolveLineFocus(step: { blocks: Block[] }, token: number): Promise<void> {
-    const primary = this.primarySpot();
-    for (const [block, b] of step.blocks.entries()) {
-      if (b.type !== 'narrate') {
-        continue;
-      }
-      const diff = this.diffSpots()[0];
-      for (const [line, seg] of this.planOf(b).segments.entries()) {
-        const f = seg.focus;
-        const path = f?.path ?? primary?.location.path;
-        if (!f || !path) {
-          continue;
-        }
-        try {
-          if (diff && (f.side || primary === diff.focus.loc)) {
-            // A diff step: the line points into one side of the diff.
-            const side = f.side ?? diff.focus.side;
-            const p = f.path ?? diff.focus.path;
-            const same = p === diff.focus.path;
-            const within = same ? (side === diff.focus.side ? diff.focus.loc.range : diff.focus.other?.range) : undefined;
-            this.lineFocus.set(`${block}/${line}`, await resolveLocation({ ...f, path: p }, within, sideUri(diff.range, side, p)));
-            continue;
-          }
-          const within = primary && (!f.path || f.path === primary.location.path) ? primary.range : undefined;
-          this.lineFocus.set(`${block}/${line}`, await resolveLocation({ ...f, path }, within));
-        } catch (e) {
-          this.log(`Narration focus "${f.match ?? f.symbol ?? f.lines}" not found: ${(e as Error).message}`);
-        }
-        if (token !== this.activation) {
-          return;
-        }
-      }
-    }
-  }
-
-  /** The reading cursor: highlight what the current line talks about, inside the spotlight. */
-  private async followCode(seg: Segment & { block: number; local: number; hop?: number }): Promise<void> {
-    const mode = vscode.workspace.getConfiguration('nautilus.narration').get<'auto' | 'authored' | 'off'>('followCode', 'auto');
-    if (mode === 'off') {
+    if (target === 'prev' && (await this.player.back())) {
       return;
     }
-    const authored = seg.hop === undefined ? this.lineFocus.get(`${seg.block}/${seg.local}`) : undefined;
-    if (authored) {
-      this.narrationFocus.show(authored.uri, [authored.range], 'lines');
-      return;
+    if (typeof target === 'number' && s.isHidden(target)) {
+      return; // not reached yet
     }
-    const groups = mode === 'auto' ? captionIdentifiers(seg.caption) : [];
-    if (!groups.length) {
-      this.narrationFocus.clear();
-      return;
-    }
-    // Look inside the current trace hop, or the step's spotlights / highlights.
-    const scopes =
-      seg.hop !== undefined
-        ? [this.traces.get(seg.block)?.hops[seg.hop]?.resolved ?? this.revisionSpot(seg.block, seg.hop)]
-        : [...[...this.locs.values()].flat().map((x) => x.resolved), ...this.diffSpots().map((x) => x.focus.loc)];
-    for (const scope of scopes) {
-      if (!scope) {
-        continue;
-      }
-      const doc = await vscode.workspace.openTextDocument(scope.uri);
-      const words = findWords(doc, scope.range, groups);
-      if (words.length) {
-        this.narrationFocus.show(scope.uri, words, 'words');
-        return;
-      }
-    }
-    this.narrationFocus.clear();
-  }
-
-  /** Move a trace's spotlight to hop `hop` (a history block: show revision `hop`). */
-  private async showHop(block: number, hop: number): Promise<void> {
-    if (this.histories.has(block)) {
-      return this.showRevision(block, hop);
-    }
-    const t = this.traces.get(block);
-    const loc = t?.hops[hop]?.resolved;
-    if (!t || !loc) {
-      return;
-    }
-    t.current = hop;
-    this.spotlight.clear();
-    this.changeDecorations.set(undefined);
-    this.spotlight.spotlight([loc], 0.3, `${hop + 1}/${t.hops.length}${t.hops[hop].note ? ` · ${t.hops[hop].note}` : ''}`);
-    await this.spotlight.reveal(loc);
-    this.panel.post({ kind: 'traceHop', block, hop });
-  }
-
-  /** Without a voice, step through the hops on a timer. */
-  private animateTrace(block: number): void {
-    clearInterval(this.traceTimer);
-    const t = this.tour(block);
-    if (!t) {
-      return;
-    }
-    if (this.tts.name !== 'off') {
-      void this.speak({ block, allHops: true });
-      return;
-    }
-    let hop = 0;
-    void this.showHop(block, hop);
-    this.traceTimer = setInterval(() => {
-      if (++hop >= t.count) {
-        clearInterval(this.traceTimer);
-        return;
-      }
-      void this.showHop(block, hop);
-    }, 2500);
-  }
-
-  /** Go to a trace hop on the learner's request: spotlight it and narrate just that hop. */
-  private async goHop(block: number, hop: number): Promise<void> {
-    const t = this.tour(block);
-    if (!t) {
-      return;
-    }
-    const target = Math.max(0, Math.min(t.count - 1, hop));
-    clearInterval(this.traceTimer);
-    this.tts.stop();
-    await this.showHop(block, target);
-    this.render();
-    if (vscode.workspace.getConfiguration('nautilus.tts').get('autoplay', true)) {
-      void this.speak({ block, hop: target });
+    const finishing = target === 'next' && this.positionModel().isLast;
+    s.goto(target, 'user');
+    if (finishing) {
+      void vscode.window.showInformationMessage(`🎉 You finished "${s.walkthrough.title}".`);
     }
   }
 
-  /** The step's hop-by-hop trace (if any): Next/Back move through its hops before leaving the step. */
-  private manualTrace(): { block: number; current: number; count: number } | undefined {
-    const step = this.session.currentStep;
-    for (const block of [...new Set([...this.traces.keys(), ...this.histories.keys()])].sort((a, b) => a - b)) {
-      const b = step?.blocks[block];
-      const t = this.tour(block);
-      if ((b?.type === 'trace' || b?.type === 'history') && !b.autoplay && t && t.count > 1) {
-        return { block, ...t };
-      }
-    }
-    return undefined;
-  }
-
-  /** Position in a trace's hops or a history's revisions. */
-  private tour(block: number): { current: number; count: number } | undefined {
-    const t = this.traces.get(block);
-    if (t) {
-      return { current: t.current, count: t.hops.length };
-    }
-    const h = this.histories.get(block);
-    return h?.revisions.length ? { current: h.current, count: h.revisions.length } : undefined;
-  }
-
-  /** Narration of a trace (per hop) or a history (per revision). */
-  private hopSegments(block: number, b: Block & { type: 'trace' | 'history' }): Segment[] {
-    if (b.type === 'trace') {
-      return traceSegments(b.hops);
-    }
-    return historySegments(this.histories.get(block)?.revisions ?? []);
-  }
-
-  // ------------------------------------------------------------- history
-
-  /** Resolve a history block: the snippet today, its line history, and the revisions to show. */
-  private async loadHistory(block: number, b: HistoryBlock): Promise<void> {
-    const cp = this.checkpoints;
-    const view: HistoryView = { revisions: [], current: 0 };
-    this.histories.set(block, view);
-    if (!cp || !this.gitReady) {
-      view.error = 'The workspace is not a git repository.';
-      return;
-    }
-    const snippet = await this.resolve(b.at);
-    view.snippet = snippet;
-    const today = snippet.resolved;
-    if (!today) {
-      view.error = snippet.error;
-      return;
-    }
-    const lines: [number, number] = [today.range.start.line + 1, today.range.end.line + 1];
-    let revs: LineRevision[];
-    try {
-      revs = await cp.lineHistory(b.at.path, lines);
-    } catch (e) {
-      view.error = `No history for ${b.at.path}:${lines[0]}-${lines[1]}: ${(e as Error).message.split('\n')[0]}`;
-      return;
-    }
-    const fromRev = (rev: LineRevision, authored?: { say?: string; show?: string }): RevisionView => ({
-      ...authored,
-      sha: rev.sha,
-      rev,
-      subject: rev.subject,
-      author: rev.author,
-      when: rev.when,
-      caption: `\`${shortSha(rev.sha)}\` ${rev.subject}`,
-      speech: `${rev.subject.replace(/[`*_]/g, '')}. ${rev.author}, ${rev.when}.`,
-    });
-    if (!b.revisions) {
-      view.revisions = revs.map((r) => fromRev(r));
-      if (!revs.length) {
-        view.error = 'git found no commits that changed these lines (are they committed?).';
-      }
-      return;
-    }
-    view.revisions = await Promise.all(
-      b.revisions.map(async (r): Promise<RevisionView> => {
-        if (!r.commit) {
-          return { ...r, today, caption: 'Today', speech: 'And this is the code today.', subject: 'Today' };
-        }
-        const sha = await cp.resolveCommit(r.commit);
-        if (!sha) {
-          return { ...r, caption: `\`${r.commit.slice(0, 7)}\``, speech: 'This commit is missing from your clone.', subject: r.commit.slice(0, 7), error: `Commit ${r.commit.slice(0, 7)} isn't in your clone (try git fetch).` };
-        }
-        const rev = revs.find((x) => x.sha === sha);
-        if (rev) {
-          return fromRev(rev, r);
-        }
-        // Not in the line history: show the whole commit's change to the file.
-        const info = (await cp.resolveRange(sha).catch(() => undefined))?.commits[0];
-        const parent = await cp.resolveCommit(`${sha}^`);
-        return {
-          ...r,
-          sha,
-          parent,
-          subject: info?.subject ?? shortSha(sha),
-          author: info?.author,
-          when: info?.when,
-          caption: `\`${shortSha(sha)}\` ${info?.subject ?? ''}`,
-          speech: info?.subject || 'A commit that changed this file.',
-          warning: "git log -L doesn't list this commit for these lines; showing its whole change to the file.",
-        };
-      }),
-    );
-  }
-
-  /** Where the snippet is in revision `hop` (its new side), for the reading cursor. */
-  private revisionSpot(block: number, hop: number): ResolvedLocation | undefined {
-    const h = this.histories.get(block);
-    const r = h?.revisions[hop];
-    if (!r) {
-      return undefined;
-    }
-    if (r.today) {
-      return r.today;
-    }
-    return r.rev && r.sha ? linesAt(checkpointUriOf(r.sha, r.rev.path), r.rev.path, r.rev.range) : undefined;
-  }
-
-  /** Show one revision: the commit's diff of the snippet, everything else dimmed. */
-  private async showRevision(block: number, hop: number): Promise<void> {
-    const h = this.histories.get(block);
-    const r = h?.revisions[hop];
-    const path = h?.snippet?.resolved?.location.path;
-    if (!h || !r || !path) {
-      return;
-    }
-    h.current = hop;
-    this.spotlight.clear();
-    this.changeDecorations.set(undefined);
-    const note = `${hop + 1}/${h.revisions.length}${r.sha ? ` · ${shortSha(r.sha)}` : ' · today'}`;
-    this.panel.post({ kind: 'traceHop', block, hop });
-    if (r.today) {
-      this.spotlight.spotlight([r.today], 0.3, note);
-      await this.spotlight.reveal(r.today);
-      return;
-    }
-    if (!r.sha) {
-      return;
-    }
-    const filePath = r.rev?.path ?? path;
-    const right = checkpointUriOf(r.sha, filePath);
-    const parent = r.rev ? r.rev.parent : r.parent;
-    const oldPath = r.rev ? r.rev.oldPath : filePath;
-    const spots: ResolvedLocation[] = [];
-    if (r.rev) {
-      spots.push(linesAt(right, filePath, r.rev.range));
-      if (parent && oldPath && r.rev.oldRange) {
-        spots.push(linesAt(checkpointUriOf(parent, oldPath), oldPath, r.rev.oldRange));
-      }
-      this.spotlight.spotlight(spots, 0.3, note);
-    }
-    const line = r.rev ? r.rev.range[0] - 1 : 0;
-    const opts = { preview: true, preserveFocus: true, viewColumn: codeColumn(), selection: new vscode.Range(line, 0, line, 0) };
-    const title = `${filePath.split('/').pop()} @ ${shortSha(r.sha)}${r.subject ? `: ${r.subject}` : ''}`;
-    if (parent && oldPath) {
-      await vscode.commands.executeCommand('vscode.diff', checkpointUriOf(parent, oldPath), right, title, opts);
-    } else {
-      // The commit created the file: just show it.
-      await vscode.window.showTextDocument(right, opts);
-    }
-    centerOn(right, opts.selection);
-  }
-
-  // ---------------------------------------------------------- diff focus
-
-  /** A diff or history block already opened the diff editor in this step. */
-  private diffOpened(): boolean {
-    return [...this.diffs.values()].some((d) => d.opened) || [...this.histories.values()].some((h) => h.opened);
-  }
-
-  /** Resolved focuses of the step's diff blocks (first block first). */
-  private diffSpots(): { range: ResolvedRange; focus: FocusView & { loc: ResolvedLocation } }[] {
-    return [...this.diffs.keys()]
-      .sort((a, b) => a - b)
-      .flatMap((k) => {
-        const d = this.diffs.get(k)!;
-        return (d.focus ?? []).flatMap((f) => (f.loc && d.range ? [{ range: d.range, focus: f as FocusView & { loc: ResolvedLocation } }] : []));
-      });
-  }
-
-  /** Resolve a diff focus on its side, and find the matching lines on the other side. */
-  private async resolveDiffFocus(range: ResolvedRange, d: { files: ChangedFile[]; perFile: Record<string, string> }, f: DiffFocus): Promise<FocusView> {
-    const side = f.side ?? 'new';
-    const status = d.files.find((x) => x.path === f.path)?.status;
-    const label = `${f.path}${side === 'old' ? ' (before)' : ''}`;
-    try {
-      if (side === 'new' && status === 'deleted') {
-        throw new Error('the file is deleted in this change: point at it with "side": "old"');
-      }
-      if (side === 'old' && status === 'added') {
-        throw new Error('the file is new in this change: it has no "old" side');
-      }
-      const loc = await resolveLocation(f, undefined, sideUri(range, side, f.path));
-      const lines: [number, number] = [loc.range.start.line + 1, loc.range.end.line + 1];
-      const m = mapRange(d.perFile[f.path], side, lines);
-      const other = side === 'old' ? 'new' : 'old';
-      const otherExists = !(other === 'new' && status === 'deleted') && !(other === 'old' && status === 'added');
-      return {
-        path: f.path,
-        side,
-        note: f.note,
-        status,
-        loc,
-        other: m.range && otherExists ? linesAt(sideUri(range, other, f.path), f.path, m.range) : undefined,
-        line: side === 'new' ? lines[0] : m.line,
-        oldLine: side === 'old' ? lines[0] : m.line,
-        label: `${f.path}:${lines[0]}${lines[1] > lines[0] ? `-${lines[1]}` : ''}${side === 'old' ? ' (before)' : ''}`,
-        warning: loc.warning,
-      };
-    } catch (e) {
-      this.log(`Diff focus ${label}: ${(e as Error).message}`);
-      return { path: f.path, side, note: f.note, status, label, line: 1, oldLine: 1, error: (e as Error).message };
-    }
-  }
-
-  /** Open a diff focus: its file's diff, scrolled to it. */
-  private async openFocus(range: ResolvedRange, f: FocusView): Promise<void> {
-    await this.openRangeDiff(range, f.path, f.status, f.status === 'deleted' ? f.oldLine : f.line);
-  }
-
-  /** Spotlight + reading cursor off/on for the current step (to look around the surrounding code). */
   // ------------------------------------------------------ pinned commit
 
   /** Compare the walkthrough's commit with HEAD (and forget a stale "return to"). */
@@ -1257,63 +978,11 @@ class Controller implements vscode.Disposable, McpHost {
     this.render();
   }
 
-  /** Resolve a diff block (git range → files, previews), and open the first file. */
-  private async loadDiff(block: number, b: Block & { type: 'diff' }, open: boolean): Promise<void> {
-    const cp = this.checkpoints;
-    if (!cp || !this.gitReady) {
-      this.diffs.set(block, { error: 'The workspace is not a git repository.' });
-      return;
-    }
-    try {
-      const range = await cp.resolveRange(b.range);
-      const foci = b.focus ? (Array.isArray(b.focus) ? b.focus : [b.focus]) : [];
-      // Focused files are part of the diff even when `files` leaves them out.
-      const files = b.files && [...new Set([...b.files, ...foci.map((f) => f.path)])];
-      const d = await cp.diff(range.from, range.to, files);
-      const focus = await Promise.all(foci.map((f) => this.resolveDiffFocus(range, d, f)));
-      const view: DiffView = { range, files: d.files, perFile: d.perFile, focus };
-      this.diffs.set(block, view);
-      const lit = focus.filter((f) => f.loc);
-      if (lit.length) {
-        this.spotlight.spotlight(lit.flatMap((f) => [f.loc!, ...(f.other ? [f.other] : [])]), 0.3, lit[0].note);
-        for (const f of lit.slice(1).filter((x) => x.note)) {
-          this.spotlight.highlight([{ loc: f.loc!, note: f.note }]);
-        }
-      }
-      const first = d.files.find((f) => f.status !== 'deleted') ?? d.files[0];
-      if (open && (focus[0] || first)) {
-        view.opened = true;
-        if (focus[0]) {
-          await this.openFocus(range, focus[0]);
-        } else {
-          await this.openRangeDiff(range, first.path, first.status);
-        }
-      }
-    } catch (e) {
-      this.diffs.set(block, { error: (e as Error).message });
-    }
-  }
-
-  /** `line` (1-based): scroll there (new side; old side for a deleted file). */
-  private async openRangeDiff(range: ResolvedRange, path: string, status?: string, line?: number): Promise<void> {
-    const left = sideUri(range, 'old', path);
-    const right = sideUri(range, 'new', path);
-    const at = line ? new vscode.Range(line - 1, 0, line - 1, 0) : undefined;
-    const opts = { preview: true, preserveFocus: true, viewColumn: codeColumn(), ...(at && { selection: at }) };
-    if (status === 'deleted') {
-      await vscode.window.showTextDocument(left, opts);
-      return;
-    }
-    await vscode.commands.executeCommand('vscode.diff', left, right, `${path} (${range.label})`, opts);
-    if (at) {
-      centerOn(right, at);
-    }
-  }
-
   private stopSpeaking(): void {
+    this.asidePlaying = false;
+    this.player.stop();
+    this.cancelSleep();
     this.tts.stop();
-    this.speaking = false;
-    this.showCaption(undefined);
     this.narrationFocus.clear();
     this.render();
   }
@@ -1364,16 +1033,13 @@ class Controller implements vscode.Disposable, McpHost {
       parts: partsModel,
       pin: this.pin && (this.pin.state === 'match' || !this.pinDismissed.has(this.pin.commit)) ? this.pin : undefined,
       spotlightOff: this.spotlightOff,
-      hasSpotlight: this.spotlight.hasFocus || !!step?.blocks.some((b) => b.type === 'spotlight' || b.type === 'highlight' || b.type === 'trace' || b.type === 'history'),
-      traceNav: (() => {
-        const tr = this.manualTrace();
-        return tr && { hasNext: tr.current < tr.count - 1, hasPrev: tr.current > 0, hop: tr.current + 1, count: tr.count, unit: step?.blocks[tr.block]?.type === 'history' ? 'revision' : 'hop' };
-      })(),
+      hasSpotlight: this.spotlight.hasFocus || !!this.stage.lit.length,
       steps: wt.steps.map((st, i) => ({
         partStart: partsModel?.boundaries.includes(i),
         index: i,
         title: st.detour ? `↪ ${st.detour.title}: ${st.title}` : st.title,
         complete: s.isStepComplete(st),
+        hidden: s.isHidden(i),
         detour: !!st.detour,
         ephemeral: st.ephemeral,
         status: st.task?.status,
@@ -1383,17 +1049,6 @@ class Controller implements vscode.Disposable, McpHost {
       offers: step && !step.detour
         ? s.detours().filter((d) => d.from === step.id).map((d) => ({ id: d.id, title: d.title, count: d.stepIds.length, kept: d.kept, question: d.question }))
         : [],
-      hasNarration: !!step?.blocks.some((b) => b.type === 'narrate' || b.type === 'trace' || b.type === 'history') && this.tts.name !== 'off',
-      speaking: this.speaking,
-      questions: s.questions
-        .filter((q) => !step || q.stepId === step.id)
-        .map((q) => ({
-          id: q.id,
-          text: q.text,
-          wantsDetour: q.wantsDetour,
-          answerHtml: r(q.answer),
-          detour: q.detourId ? { id: q.detourId, title: s.detour(q.detourId)?.title } : undefined,
-        })),
       task: wt.task && {
         phase: wt.task.phase,
         openDecisions: s.task.openDecisions().map((d) => d.id),
@@ -1401,6 +1056,7 @@ class Controller implements vscode.Disposable, McpHost {
         steps: s.task.buildSteps().map((st) => ({ id: st.id, title: st.title, author: st.task!.author ?? 'agent', status: st.task!.status, summaryHtml: ri(st.task!.summary ?? '') })),
         prDescription: wt.task.prDescription,
       },
+      play: step && this.playModel(),
       step: step && {
         id: step.id,
         title: step.title,
@@ -1420,141 +1076,151 @@ class Controller implements vscode.Disposable, McpHost {
           live: !step.task.change && step.task.status === 'your_turn',
           thread: (step.task.thread ?? []).map((t) => ({ from: t.from, html: r(t.text) })),
         },
-        blocks: step.blocks.map((b, index) => {
-          switch (b.type) {
-            case 'narrate': {
-              // Prose narration is rendered sentence by sentence so the one being spoken can be highlighted.
-              const plan = this.planOf(b);
-              return plan.inline
-                ? { type: 'narrate', index, segments: plan.segments.map((x) => ({ html: ri(x.caption), paragraph: x.paragraph })) }
-                : { type: 'narrate', index, html: r(b.text ?? '') };
-            }
-            case 'markdown':
-              return { type: b.type, index, html: r(b.text) };
-            case 'spotlight':
-            case 'highlight':
-              return { type: b.type, index, targets: this.locs.get(index) ?? [] };
-            case 'quiz': {
-              const p = s.quizProgress(step.id, index);
-              return {
-                type: 'quiz',
-                index,
-                kind: b.kind ?? 'single',
-                questionHtml: r(b.question),
-                options: (b.options ?? []).map((o) => ({
-                  html: ri(o.text),
-                  explainHtml: p ? r(o.explain) : undefined,
-                  correct: p ? !!o.correct : undefined, // don't leak answers before answering
-                })),
-                answerHtml: p?.status === 'graded' ? r(b.answer) : undefined,
-                progress: p && { ...p, feedbackHtml: r(p.feedback) },
-              };
-            }
-            case 'exercise': {
-              const p = s.exerciseProgress(step.id, index);
-              return {
-                type: 'exercise',
-                index,
-                promptHtml: r(b.prompt),
-                files: b.files ?? [],
-                grading: b.grading ?? 'agent',
-                hintsHtml: (b.hints ?? []).slice(0, p.hintsShown).map((h) => r(h)),
-                hasMoreHints: p.hintsShown < (b.hints ?? []).length,
-                canRevealSolution: !!b.solution && !p.solutionShown && (p.attempts > 0 || p.hintsShown >= (b.hints ?? []).length),
-                solutionHtml: p.solutionShown ? r(b.solution) : undefined,
-                progress: { ...p, feedbackHtml: r(p.feedback) },
-              };
-            }
-            case 'command':
-              return { type: 'command', index, label: b.label, command: b.command };
-            case 'diagram':
-              return {
-                type: 'diagram',
-                index,
-                mermaid: b.mermaid,
-                captionHtml: r(b.caption),
-                links: Object.keys(b.links ?? {}),
-              };
-            case 'trace': {
-              const t = this.traces.get(index);
-              const segs = traceSegments(b.hops);
-              return {
-                type: 'trace',
-                index,
-                title: b.title,
-                current: t?.current ?? 0,
-                hops: b.hops.map((_, n) => ({
-                  html: ri(segs[n].caption),
-                  label: t?.hops[n]?.label,
-                  error: t?.hops[n]?.error,
-                  warning: t?.hops[n]?.warning,
-                })),
-              };
-            }
-            case 'diff': {
-              const d = this.diffs.get(index);
-              return {
-                type: 'diff',
-                index,
-                range: b.range,
-                noteHtml: r(b.note),
-                loading: !d,
-                error: d?.error,
-                label: d?.range?.label,
-                commits: (d?.range?.commits ?? []).map((c) => ({ sha: c.sha.slice(0, 7), subject: c.subject, author: c.author, when: c.when })),
-                focus: (d?.focus ?? []).map((f) => ({ label: f.label, noteHtml: f.note ? ri(f.note) : undefined, error: f.error, warning: f.warning })),
-                files: (d?.files ?? []).map((f) => ({
-                  path: f.path,
-                  status: f.status,
-                  added: f.added,
-                  removed: f.removed,
-                  preview: previewLines(d?.perFile?.[f.path]),
-                })),
-              };
-            }
-            case 'history': {
-              const hv = this.histories.get(index);
-              const segs = historySegments(hv?.revisions ?? []);
-              return {
-                type: 'history',
-                index,
-                title: b.title,
-                snippet: hv?.snippet?.label ?? describeLoc(b.at),
-                loading: !hv,
-                error: hv?.error,
-                current: hv?.current ?? 0,
-                revisions: (hv?.revisions ?? []).map((r, n) => ({
-                  sha: r.sha && shortSha(r.sha),
-                  today: !!r.today,
-                  subject: r.subject,
-                  author: r.author,
-                  when: r.when,
-                  added: r.rev?.added,
-                  removed: r.rev?.removed,
-                  // The caption only when it says more than the commit line.
-                  html: r.say || r.show ? ri(segs[n].caption) : undefined,
-                  error: r.error,
-                  warning: r.warning,
-                })),
-              };
-            }
-            case 'decision': {
-              const a = s.task.decision(b.id);
-              return {
-                type: 'decision',
-                index,
-                id: b.id,
-                questionHtml: r(b.question),
-                options: b.options.map((o) => ({ label: o.label, detailHtml: r(o.detail), recommended: !!o.recommended })),
-                allowOther: b.allowOther !== false,
-                answer: a && { choice: a.choice, comment: a.comment },
-                locked: step.id === PLAN_STEP_ID && wt.task?.phase !== 'planning',
-              };
-            }
-          }
+        problems: this.stage.problems,
+        transcript: this.player.list.slice(0, this.player.revealed).flatMap((e, i) => {
+          const m = this.commandModel(step, e, i);
+          return m ? [m] : [];
+        }),
+        discussion: (step.discussion ?? []).map((d, n) => {
+          const q = d.questionId ? s.questions.find((x) => x.id === d.questionId) : undefined;
+          return {
+            n,
+            from: d.from,
+            html: d.from === 'agent' ? r(d.text) : undefined,
+            text: d.from === 'you' ? d.text : undefined,
+            canShow: !!d.do?.length,
+            waiting: d.from === 'you' && q && q.answer === undefined && !q.detourId ? (q.wantsDetour ? 'detour' : 'answer') : undefined,
+            detour: d.from === 'you' && q?.detourId ? { id: q.detourId, title: s.detour(q.detourId)?.title } : undefined,
+          };
         }),
       },
     });
+  }
+
+  /** Playback state for the panel: what is spoken, and what Next / Play do. */
+  private playModel() {
+    const p = this.player;
+    const s = this.session;
+    const step = s.currentStep!;
+    const d = step.detour && this.detourModel(step.detour.id);
+    const pos = this.positionModel();
+    const complete = s.isStepComplete(step);
+    let next: string;
+    if (!p.done) {
+      const stop = p.stoppedAt;
+      const label = stop?.kind === 'pause' ? (stop.cmd as { pause: true | string }).pause : undefined;
+      next = p.playing ? 'Skip ›' : typeof label === 'string' ? label : p.position === 0 ? 'Start ›' : 'Continue ›';
+    } else if (d) {
+      next = d.position === d.count ? 'Done ↩' : complete ? 'Next step ›' : 'Skip step ›';
+    } else {
+      next = pos.isLast ? 'Finish ✓' : complete ? 'Next step ›' : 'Skip step ›';
+    }
+    const speaking = p.speakingAt !== undefined ? p.list[p.speakingAt] : undefined;
+    return {
+      playing: p.playing || this.asidePlaying,
+      aside: this.asidePlaying,
+      speakingAt: p.speakingAt,
+      position: p.position,
+      done: p.done,
+      empty: !p.length,
+      beat: p.beat,
+      beats: p.beats,
+      next,
+      voice: this.tts.name !== 'off',
+      nodes: speaking && (speaking.cmd as SayCommand).nodes,
+    };
+  }
+
+  /** One transcript row for a revealed command (scene commands become small chips). */
+  private commandModel(step: NormalizedStep, e: Expanded, i: number): Record<string, unknown> | undefined {
+    const s = this.session;
+    const r = (text: string | undefined) => (text ? this.md.render(text) : undefined);
+    const ri = (text: string) => this.md.renderInline(text);
+    const index = e.top;
+    const c = e.cmd as Record<string, any>;
+    switch (e.kind) {
+      case 'open': {
+        const o = c.open;
+        const where = o.diff ? `${o.path ? `${o.path} · ` : ''}${o.diff}` : `${o.path}${o.commit ? ` @ ${o.commit.slice(0, 7)}` : ''}`;
+        return {
+          type: 'open',
+          i,
+          label: `${where}${anchorLabel(o)}`,
+          diff: !!o.diff,
+          noteHtml: o.note ? ri(o.note) : undefined,
+          meta: e.meta && { ...e.meta },
+        };
+      }
+      case 'highlight': {
+        const h = c.highlight;
+        return { type: 'highlight', i, color: h.color ?? 'focus', label: `${h.path ? h.path : ''}${anchorLabel(h)}` || 'code', noteHtml: h.note ? ri(h.note) : undefined };
+      }
+      case 'say':
+        return { type: 'say', i, html: ri(c.show ?? c.say) };
+      case 'pause':
+        return { type: 'pause', i };
+      case 'markdown':
+        return { type: 'markdown', i, html: r(c.markdown) };
+      case 'diagram': {
+        const b = c.diagram;
+        return { type: 'diagram', i, index, mermaid: b.mermaid, captionHtml: r(b.caption), links: Object.keys(b.links ?? {}) };
+      }
+      case 'run':
+        return { type: 'run', i, index, label: c.run.label, command: c.run.command };
+      case 'quiz': {
+        const b = c.quiz;
+        const p = s.quizProgress(step.id, index);
+        return {
+          type: 'quiz',
+          i,
+          index,
+          kind: b.kind ?? 'single',
+          questionHtml: r(b.question),
+          options: (b.options ?? []).map((o: { text: string; explain?: string; correct?: boolean }) => ({
+            html: ri(o.text),
+            explainHtml: p ? r(o.explain) : undefined,
+            correct: p ? !!o.correct : undefined, // don't leak answers before answering
+          })),
+          answerHtml: p?.status === 'graded' ? r(b.answer) : undefined,
+          progress: p && { ...p, feedbackHtml: r(p.feedback) },
+        };
+      }
+      case 'exercise': {
+        const b = c.exercise;
+        const p = s.exerciseProgress(step.id, index);
+        const hints: string[] = b.hints ?? [];
+        return {
+          type: 'exercise',
+          i,
+          index,
+          promptHtml: r(b.prompt),
+          files: b.files ?? [],
+          grading: b.grading ?? 'agent',
+          hintsHtml: hints.slice(0, p.hintsShown).map((x) => r(x)),
+          hasMoreHints: p.hintsShown < hints.length,
+          canRevealSolution: !!b.solution && !p.solutionShown && (p.attempts > 0 || p.hintsShown >= hints.length),
+          solutionHtml: p.solutionShown ? r(b.solution) : undefined,
+          progress: { ...p, feedbackHtml: r(p.feedback) },
+        };
+      }
+      case 'decision': {
+        const b = c.decision;
+        const a = s.task.decision(b.id);
+        return {
+          type: 'decision',
+          i,
+          index,
+          id: b.id,
+          questionHtml: r(b.question),
+          options: b.options.map((o: { label: string; detail?: string; recommended?: boolean }) => ({ label: o.label, detailHtml: r(o.detail), recommended: !!o.recommended })),
+          allowOther: b.allowOther !== false,
+          answer: a && { choice: a.choice, comment: a.comment },
+          locked: step.id === PLAN_STEP_ID && this.session.walkthrough?.task?.phase !== 'planning',
+        };
+      }
+      default:
+        return undefined; // clear, scroll, wait: nothing to show
+    }
   }
 
   /** "Step i / n" counts the main path; inside a detour, the step it branches from. */
@@ -1662,24 +1328,18 @@ class Controller implements vscode.Disposable, McpHost {
       case 'ready':
         this.render();
         return;
-      case 'nav': {
-        // A hop-by-hop trace: Next/Back walk its hops first.
-        const tr = this.manualTrace();
-        if (tr && m.target === 'next' && tr.current < tr.count - 1) {
-          return this.goHop(tr.block, tr.current + 1);
-        }
-        if (tr && m.target === 'prev' && tr.current > 0) {
-          return this.goHop(tr.block, tr.current - 1);
-        }
+      case 'nav':
+        return this.navigate(m.target);
+      case 'seek':
+        this.asidePlaying = false;
+        return this.player.seek(m.i, true);
+      case 'play':
+        this.asidePlaying = false;
+        return this.player.done ? this.player.seek(0, true) : this.player.play();
+      case 'showAside': {
+        const cmds = step?.discussion?.[m.entry]?.do;
+        return cmds ? this.runAside(cmds) : undefined;
       }
-        if (s.walkthrough?.steps.length) {
-          const finishing = m.target === 'next' && this.positionModel().isLast;
-          s.goto(m.target, 'user');
-          if (finishing) {
-            void vscode.window.showInformationMessage(`🎉 You finished "${s.walkthrough.title}".`);
-          }
-        }
-        return;
       case 'open':
         return m.path ? void (await this.loadFromPath(m.path, 'user')) : this.pickAndOpen();
       case 'close':
@@ -1711,15 +1371,8 @@ class Controller implements vscode.Disposable, McpHost {
         }
         this.render();
         return;
-      case 'reveal': {
-        const loc = this.locs.get(m.block)?.[m.target]?.resolved;
-        if (loc) {
-          await this.spotlight.reveal(loc, false);
-        }
-        return;
-      }
       case 'speak':
-        return this.speak(m.block);
+        return this.player.replayBeat();
       case 'stopSpeaking':
         return this.stopSpeaking();
       case 'quiz':
@@ -1731,8 +1384,9 @@ class Controller implements vscode.Disposable, McpHost {
         if (!step) {
           return;
         }
-        const block = step.blocks[m.block] as ExerciseBlock;
-        const diff = await this.exercises.diff(`${step.id}/${m.block}`, block.files);
+        const c = step.do[m.block];
+        const files = kindOf(c) === 'exercise' ? (c as ExerciseCommand).exercise.files : undefined;
+        const diff = await this.exercises.diff(`${step.id}/${m.block}`, files);
         s.submitExercise(step.id, m.block, diff, m.note);
         return;
       }
@@ -1741,9 +1395,10 @@ class Controller implements vscode.Disposable, McpHost {
       case 'solution':
         return step && s.revealSolution(step.id, m.block);
       case 'runCommand': {
-        const b = step?.blocks[m.block];
-        if (b?.type === 'command') {
-          this.runInTerminal(b.command, b.cwd);
+        const c = step?.do[m.block];
+        if (c && kindOf(c) === 'run') {
+          const r = (c as { run: { command: string; cwd?: string } }).run;
+          this.runInTerminal(r.command, r.cwd);
         }
         return;
       }
@@ -1865,29 +1520,12 @@ class Controller implements vscode.Disposable, McpHost {
         }
         return;
       }
-      case 'hop':
-        return this.goHop(m.block, m.hop);
-      case 'nextHop':
-        return this.goHop(m.block, (this.tour(m.block)?.current ?? 0) + 1);
-      case 'prevHop':
-        return this.goHop(m.block, (this.tour(m.block)?.current ?? 0) - 1);
-      case 'diffFocus': {
-        const d = this.diffs.get(m.block);
-        const f = d?.focus?.[m.focus];
-        if (d?.range && f) {
-          await this.openFocus(d.range, f);
-        }
-        return;
-      }
       case 'toggleSpotlight':
         this.toggleSpotlight();
         return;
-      case 'playTrace':
-        this.animateTrace(m.block);
-        return;
       case 'diagramNode': {
-        const b = step?.blocks[m.block];
-        const loc = b?.type === 'diagram' ? b.links?.[m.node] : undefined;
+        const c = step?.do[m.block];
+        const loc = c && kindOf(c) === 'diagram' ? (c as { diagram: { links?: Record<string, Location> } }).diagram.links?.[m.node] : undefined;
         if (loc) {
           const st = await this.resolve(loc, m.node);
           if (st.resolved) {
@@ -1897,13 +1535,6 @@ class Controller implements vscode.Disposable, McpHost {
           } else {
             void vscode.window.showWarningMessage(`Nautilus: ${st.error ?? 'location not found'}`);
           }
-        }
-        return;
-      }
-      case 'openRangeDiff': {
-        const d = this.diffs.get(m.block);
-        if (d?.range) {
-          await this.openRangeDiff(d.range, m.path, d.files?.find((f) => f.path === m.path)?.status);
         }
         return;
       }
@@ -1919,8 +1550,7 @@ class Controller implements vscode.Disposable, McpHost {
   private agentPrompt(block?: number): string {
     const step = this.session.currentStep;
     if (block !== undefined && step) {
-      const b = step.blocks[block] as QuizBlock | ExerciseBlock;
-      const what = b.type === 'exercise' ? 'exercise' : 'quiz answer';
+      const what = step.do[block] && kindOf(step.do[block]) === 'exercise' ? 'exercise' : 'quiz answer';
       return `I submitted the ${what} on step "${step.title}" of my Nautilus walkthrough. Use the nautilus MCP tools: call wait_for_event with timeoutSeconds 0 to get my submission, review it, and grade it (grade_exercise / grade_quiz). Then keep looping on wait_for_event while I continue the walkthrough.`;
     }
     return 'Tutor me through my Nautilus walkthrough: call the nautilus get_state tool, then loop on wait_for_event and react to my answers, exercise submissions and questions (see the nautilus protocol in get_authoring_guide).';
@@ -1972,7 +1602,7 @@ class Controller implements vscode.Disposable, McpHost {
     reg('nautilus.next', () => this.session.walkthrough && this.onPanelMessage({ kind: 'nav', target: 'next' }));
     reg('nautilus.prev', () => this.session.walkthrough && this.onPanelMessage({ kind: 'nav', target: 'prev' }));
     reg('nautilus.close', () => this.onPanelMessage({ kind: 'close' }));
-    reg('nautilus.replayNarration', () => this.speak());
+    reg('nautilus.replayNarration', () => this.session.walkthrough && this.player.replayBeat());
     reg('nautilus.toggleSpotlight', () => this.session.walkthrough && this.toggleSpotlight());
     reg('nautilus.checkoutWalkthroughCommit', () => this.checkoutPin());
     reg('nautilus.openPlayerInEditor', () => this.panel.openInEditor());
@@ -2361,92 +1991,6 @@ class Controller implements vscode.Disposable, McpHost {
   }
 }
 
-interface DiffView {
-  range?: ResolvedRange;
-  files?: ChangedFile[];
-  perFile?: Record<string, string>;
-  focus?: FocusView[];
-  /** This block opened the diff editor when the step started. */
-  opened?: boolean;
-  error?: string;
-}
-
-interface FocusView {
-  path: string;
-  side: 'old' | 'new';
-  note?: string;
-  status?: ChangedFile['status'];
-  /** The focused lines on their side, and the matching lines on the other side. */
-  loc?: ResolvedLocation;
-  other?: ResolvedLocation;
-  /** Where to scroll, 1-based, on the new and old side. */
-  line: number;
-  oldLine: number;
-  label: string;
-  warning?: string;
-  error?: string;
-}
-
-interface RevisionView {
-  say?: string;
-  show?: string;
-  /** Default caption / speech (from the commit). */
-  caption: string;
-  speech: string;
-  sha?: string;
-  /** The snippet in this commit (when git log -L lists it). */
-  rev?: LineRevision;
-  /** Without `rev`: the commit's parent. */
-  parent?: string;
-  subject?: string;
-  author?: string;
-  when?: string;
-  /** The snippet as it is today (a revision without a commit). */
-  today?: ResolvedLocation;
-  warning?: string;
-  error?: string;
-}
-
-interface HistoryView {
-  snippet?: LocState;
-  revisions: RevisionView[];
-  current: number;
-  opened?: boolean;
-  error?: string;
-}
-
-/** Scroll the editors showing `uri` (e.g. a diff's modified side, which the original side follows) so `at` is centered. */
-function centerOn(uri: vscode.Uri, at: vscode.Range): void {
-  for (const e of vscode.window.visibleTextEditors) {
-    if (e.document.uri.toString() === uri.toString()) {
-      e.revealRange(at, vscode.TextEditorRevealType.InCenter);
-    }
-  }
-}
-
-/** A file on one side of a resolved range: the old commit, or the new one (the working tree when the range ends there). */
-function sideUri(range: ResolvedRange, side: 'old' | 'new', path: string): vscode.Uri {
-  return side === 'old' ? checkpointUriOf(range.from, path) : range.to ? checkpointUriOf(range.to, path) : toUri(path);
-}
-
-/** First lines of a file's hunks, for the panel preview. */
-function previewLines(patch: string | undefined, max = 80): { t: string; text: string }[] {
-  if (!patch) {
-    return [];
-  }
-  const lines = patch.split('\n');
-  const start = lines.findIndex((l) => l.startsWith('@@'));
-  if (start < 0) {
-    return [{ t: '@', text: '(binary or mode change)' }];
-  }
-  const body = lines.slice(start).filter((l, i, a) => !(i === a.length - 1 && l === ''));
-  const out = body.slice(0, max).map((l) => ({ t: l[0] === '+' || l[0] === '-' || l[0] === '@' ? l[0] : ' ', text: l.startsWith('@@') ? l.replace(/^(@@[^@]*@@).*/, '$1') : l.slice(1) }));
-  if (body.length > max) {
-    out.push({ t: '@', text: `… ${body.length - max} more lines (open the diff)` });
-  }
-  return out;
-}
-
 const PIN_RETURN_KEY = 'nautilus.pinReturn';
 
 /** Where the learner was before Nautilus checked out a walkthrough's commit. */
@@ -2521,4 +2065,9 @@ export function activate(ctx: vscode.ExtensionContext): { session: Session } {
 export function deactivate(): void {
   controller?.dispose();
   controller = undefined;
+}
+
+/** " › symbol", " "match"", ":3-9" or "". */
+function anchorLabel(a: { symbol?: string; match?: string; lines?: [number, number] }): string {
+  return a.symbol ? ` › ${a.symbol}` : a.match ? ` “${a.match.length > 40 ? `${a.match.slice(0, 40)}…` : a.match}”` : a.lines ? `:${a.lines[0]}-${a.lines[1]}` : '';
 }

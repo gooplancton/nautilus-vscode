@@ -42,22 +42,20 @@ const model = (extra: Record<string, unknown> = {}) => ({
   isFirst: false,
   isLast: false,
   stepComplete: true,
-  hasNarration: true,
-  speaking: false,
   tts: 'os',
   files: [],
   notices: [],
   offers: [],
-  questions: [],
   hasSpotlight: true,
   spotlightOff: false,
   steps: [0, 1, 2, 3, 4].map((i) => ({ index: i, title: `s${i}`, complete: i < 2, partStart: i === 2 || i === 4 })),
   parts: parts(1, true),
-  step: { id: 'build', title: 'Build', blocks: [{ type: 'markdown', index: 0, html: '<p>Hi</p>' }] },
+  play: { playing: false, position: 1, done: false, beat: 1, beats: 3, next: 'Continue ›', voice: true },
+  step: { id: 'build', title: 'Build', transcript: [{ type: 'markdown', i: 0, html: '<p>Hi</p>' }], discussion: [] },
   ...extra,
 });
 
-test('panel: parts header, banner, pip gaps, outline; hop-aware nav; spotlight toggle', { skip: !chromium && 'Playwright not installed' }, async () => {
+test('panel: parts header, banner, pip gaps, outline; nav labels; spotlight toggle', { skip: !chromium && 'Playwright not installed' }, async () => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
@@ -86,14 +84,21 @@ test('panel: parts header, banner, pip gaps, outline; hop-aware nav; spotlight t
     await show(model({ parts: undefined }));
     assert.equal((await page.textContent('.position'))?.trim(), 'Step 3 / 5');
 
-    // Hop-by-hop trace: nav says "Next hop" until the last hop; spotlight toggle posts.
-    await show(model({ parts: undefined, traceNav: { hasNext: true, hasPrev: true, hop: 2, count: 4 } }));
-    assert.deepEqual(await page.locator('nav button').allTextContents(), ['‹ Prev hop', '🔊 Play', '◉ Spotlight', 'Next hop ›']);
+    // Nav: the Next label comes from the player; Play turns into Stop / Replay step.
+    await show(model({ parts: undefined }));
+    assert.deepEqual(await page.locator('nav button').allTextContents(), ['‹ Back', '▶ Play', '◉', 'Continue ›']);
     await page.evaluate(() => ((window as any).sent = []));
-    await page.click('nav button:text-is("◉ Spotlight")');
-    assert.deepEqual(await page.evaluate(() => (window as any).sent), [{ kind: 'toggleSpotlight' }]);
-    await show(model({ parts: undefined, spotlightOff: true, traceNav: { hasNext: false, hasPrev: true, hop: 4, count: 4 } }));
-    assert.deepEqual(await page.locator('nav button').allTextContents(), ['‹ Prev hop', '🔊 Play', '◯ Spotlight', 'Next ›']);
+    await page.click('nav button:text-is("◉")');
+    await page.click('nav button:text-is("▶ Play")');
+    assert.deepEqual(await page.evaluate(() => (window as any).sent), [{ kind: 'toggleSpotlight' }, { kind: 'play' }]);
+    await show(model({ parts: undefined, spotlightOff: true, play: { playing: true, position: 2, beat: 1, beats: 3, next: 'Skip ›' } }));
+    assert.deepEqual(await page.locator('nav button').allTextContents(), ['‹ Back', '■ Stop', '◯', 'Skip ›']);
+    await show(model({ parts: undefined, play: { playing: false, position: 5, done: true, beat: 2, beats: 3, next: 'Next step ›' } }));
+    assert.deepEqual(await page.locator('nav button').allTextContents(), ['‹ Back', '↺ Replay step', '◉', 'Next step ›']);
+    // Steps not reached yet are hidden.
+    await show(model({ parts: undefined, steps: [0, 1, 2, 3, 4].map((i) => ({ index: i, title: `s${i}`, hidden: i > 2 })) }));
+    assert.equal(await page.locator('.pip.hidden').count(), 2);
+    assert.equal(await page.locator('.pip.hidden[disabled]').count(), 2);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
@@ -141,7 +146,7 @@ test('panel: pinned-commit banner states', { skip: !chromium && 'Playwright not 
   }
 });
 
-test('panel: editor-area host, side bar placeholder, caption line', { skip: !chromium && 'Playwright not installed' }, async () => {
+test('panel: editor-area host, side bar placeholder', { skip: !chromium && 'Playwright not installed' }, async () => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
@@ -166,22 +171,13 @@ test('panel: editor-area host, side bar placeholder, caption line', { skip: !chr
     await page.click('header button[title^="Move the player back"]');
     assert.deepEqual((await sent()).at(-1), { kind: 'openInSidebar' });
 
-    // A sentence with no matching segment in the panel shows under the step, then hides.
-    assert.equal(await page.locator('.caption-line').isVisible(), false);
-    await page.evaluate(() => window.postMessage({ kind: 'caption', caption: { block: 9, seg: 0, html: 'Look at <code>charge()</code>.' } }, '*'));
-    await page.waitForTimeout(50);
-    assert.equal(await page.locator('.caption-line').isVisible(), true);
-    assert.equal(await page.textContent('.caption-line'), 'Look at charge().');
-    await page.evaluate(() => window.postMessage({ kind: 'caption', caption: null }, '*'));
-    await page.waitForTimeout(50);
-    assert.equal(await page.locator('.caption-line').isVisible(), false);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
   }
 });
 
-test('panel: history timeline and diff focus links', { skip: !chromium && 'Playwright not installed' }, async () => {
+test('panel: transcript reveals as it plays; chips and sentences seek; discussion', { skip: !chromium && 'Playwright not installed' }, async () => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
@@ -192,39 +188,43 @@ test('panel: history timeline and diff focus links', { skip: !chromium && 'Playw
       await page.evaluate((x: unknown) => window.postMessage({ kind: 'model', model: x }, '*'), m);
       await page.waitForTimeout(50);
     };
-    const history = {
-      type: 'history',
-      index: 0,
-      title: 'How retries came to be',
-      snippet: 'src/retry.ts:10-24',
-      current: 1,
-      revisions: [
-        { sha: 'aaaaaaa', subject: 'add retry', author: 'ana', when: '2 years ago', added: 8, removed: 0, html: '<p>Added for flaky uploads.</p>' },
-        { sha: 'bbbbbbb', subject: 'cap retries', author: 'bo', when: '1 year ago', added: 2, removed: 1 },
-        { today: true, subject: 'Today', html: 'Now with jitter.' },
+    const transcript = [
+      { type: 'open', i: 0, label: 'src/retry.ts › withRetry', meta: { group: 'history', index: 0, count: 3, title: 'How retries came to be', label: 'aaaaaaa add retry', detail: 'ana, 2 years ago' } },
+      { type: 'highlight', i: 1, color: 'warning', label: ':3-5', noteHtml: 'the cap' },
+      { type: 'say', i: 2, html: 'Retries began here.' },
+      { type: 'say', i: 3, html: 'Then <code>cap</code> came.' },
+      { type: 'pause', i: 4 },
+      { type: 'open', i: 5, label: 'src/x.ts', diff: true, meta: { group: 'history', index: 1, count: 3, label: 'bbbbbbb', error: "isn't in your clone" } },
+    ];
+    const step = {
+      id: 's',
+      title: 'S',
+      transcript,
+      problems: ['src/x.ts "zzz": text not found'],
+      discussion: [
+        { n: 0, from: 'you', text: 'why a cap?' },
+        { n: 1, from: 'agent', html: '<p>To bound latency.</p>', canShow: true },
+        { n: 2, from: 'you', text: 'and jitter?', waiting: 'answer' },
       ],
     };
-    const diff = {
-      type: 'diff',
-      index: 1,
-      range: 'main...HEAD',
-      label: 'main...HEAD',
-      commits: [],
-      files: [],
-      focus: [{ label: 'src/retry.ts:12-15 (before)', noteHtml: 'the old cap' }, { label: 'src/x.ts:3', error: 'text "zzz" not found' }],
-    };
-    await show(model({ parts: undefined, step: { id: 's', title: 'S', blocks: [history, diff] }, traceNav: { hasNext: true, hasPrev: true, hop: 2, count: 3, unit: 'revision' } }));
-    assert.deepEqual(await page.locator('nav button').allTextContents(), ['‹ Prev revision', '🔊 Play', '◉ Spotlight', 'Next revision ›']);
-    assert.equal(await page.textContent('.history .block-label'), 'History · How retries came to be');
-    assert.equal(await page.textContent('.history .hop-count'), '2 / 3');
-    assert.equal(await page.locator('.revisions .hop').count(), 3);
-    assert.match((await page.textContent('.revisions .hop.current')) ?? '', /bbbbbbb\s*cap retries\s*\+2 −1/);
-    assert.match((await page.textContent('.revisions .hop:last-child')) ?? '', /Today\s*Now with jitter/);
+    await show(model({ parts: undefined, step, play: { playing: true, speakingAt: 3, position: 3, beat: 0, beats: 2, next: 'Skip ›' } }));
+    assert.equal(await page.textContent('.t-open .block-label'), 'How retries came to be');
+    assert.match((await page.textContent('.t-open .chip')) ?? '', /1\/3.*aaaaaaa add retry/);
+    assert.equal(await page.locator('.say').count(), 2);
+    assert.equal(await page.locator('.say-para').count(), 1, 'consecutive says flow as one paragraph');
+    assert.equal(await page.textContent('.say.speaking'), 'Then cap came.');
+    assert.equal(await page.locator('.chip.mark.c-warning').count(), 1);
+    assert.equal(await page.locator('.t-pause').count(), 1);
+    assert.match((await page.textContent('.transcript')) ?? '', /✖ isn't in your clone.*✖ src\/x.ts "zzz"/s);
     await page.evaluate(() => ((window as any).sent = []));
-    await page.click('.revisions .hop:first-child');
-    await page.click('.diff-focus button:has-text("src/retry.ts")');
-    assert.deepEqual(await page.evaluate(() => (window as any).sent), [{ kind: 'hop', block: 0, hop: 0 }, { kind: 'diffFocus', block: 1, focus: 0 }]);
-    assert.match((await page.textContent('.diff-focus')) ?? '', /the old cap.*✖ text "zzz" not found/s);
+    await page.click('.say >> nth=0');
+    await page.click('.chip.mark');
+    await page.click('.discussion button:text-is("▶ Show")');
+    assert.deepEqual(await page.evaluate(() => (window as any).sent), [{ kind: 'seek', i: 2 }, { kind: 'seek', i: 1 }, { kind: 'showAside', entry: 1 }]);
+    assert.match((await page.textContent('.discussion')) ?? '', /You: why a cap\?\s*To bound latency\..*You: and jitter\?.*waiting for an answer/s);
+    // Nothing played yet.
+    await show(model({ parts: undefined, step: { ...step, transcript: [], problems: [] }, play: { playing: false, position: 0, beat: 0, beats: 2, next: 'Start ›' } }));
+    assert.equal((await page.textContent('.transcript-empty'))?.trim(), 'Press ▶ Play to start.');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

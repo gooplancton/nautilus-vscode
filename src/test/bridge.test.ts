@@ -11,16 +11,16 @@ import { FakeOpencode } from './fakeOpencode';
 const WT = {
   title: 'Checkout',
   steps: [
-    { id: 'intro', title: 'Intro', blocks: [{ type: 'narrate', text: 'hi' }] },
+    { id: 'intro', title: 'Intro', do: [{ say: 'hi' }] },
     {
       id: 'quiz',
       title: 'Quiz',
-      blocks: [
-        { type: 'quiz', question: 'Pick B', options: [{ text: 'A' }, { text: 'B', correct: true }] },
-        { type: 'quiz', kind: 'free', question: 'Why?', answer: 'Because' },
+      do: [
+        { quiz: { question: 'Pick B', options: [{ text: 'A' }, { text: 'B', correct: true }] } },
+        { quiz: { kind: 'free', question: 'Why?', answer: 'Because' } },
       ],
     },
-    { id: 'ex', title: 'Add a check', blocks: [{ type: 'exercise', prompt: 'Null-check the cart', rubric: 'must return 400' }] },
+    { id: 'ex', title: 'Add a check', do: [{ exercise: { prompt: 'Null-check the cart', rubric: 'must return 400' } }] },
   ],
 };
 
@@ -131,7 +131,7 @@ test('learner events are pushed into the linked session as synthetic messages', 
   assert.deepEqual(queued.map((e) => e.type), ['step_changed'], 'only the un-pushed event is left for polling');
 
   // Agent grades through the tool; the panel state updates.
-  const g = await oc.callTool('grade_exercise', { stepId: 'ex', blockIndex: 0, passed: true, feedback: 'Nice' }, 'ses_A');
+  const g = await oc.callTool('grade_exercise', { stepId: 'ex', command: 0, passed: true, feedback: 'Nice' }, 'ses_A');
   assert.ok(!g.isError, g.text);
   assert.equal(session.exerciseProgress('ex', 0).status, 'passed');
 });
@@ -173,7 +173,7 @@ test('a detour request round-trips: VS Code → opencode session → add_detour 
       title: 'How the total is computed',
       questionId: q.id,
       answer: 'Line items, then discounts, then tax.',
-      steps: [{ title: 'cartTotal', blocks: [{ type: 'spotlight', at: { path: 'src/cart.ts', symbol: 'cartTotal' } }, { type: 'narrate', text: 'First the line items…' }] }],
+      steps: [{ title: 'cartTotal', do: [{ open: { path: 'src/cart.ts', symbol: 'cartTotal' } }, { say: 'First the line items.' }] }],
     },
     'ses_A',
   );
@@ -220,7 +220,7 @@ test('failed deliveries fall back to the poll queue', async () => {
 });
 
 test('a claiming call from another session moves the link', async () => {
-  await oc.callTool('present', { blocks: [{ type: 'markdown', text: 'hello' }] }, 'ses_B');
+  await oc.callTool('present', { text: 'hello' }, 'ses_B');
   await until(() => bridge.link?.id === 'ses_B', 'relink');
   await bridge.setLink('ses_A');
 });
