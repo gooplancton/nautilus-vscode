@@ -2,7 +2,7 @@
   "name": "nautilus-walkthroughs",
   "displayName": "Nautilus — Interactive Code Walkthroughs",
   "description": "Agent-authored, interactive walkthroughs of your codebase: spotlight, narration, quizzes and exercises. Agents can drive and edit them live over MCP.",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "publisher": "nautilus",
   "repository": {
     "type": "git",
@@ -73,7 +73,7 @@
       },
       {
         "command": "nautilus.replayNarration",
-        "title": "Replay Narration",
+        "title": "Replay This Beat",
         "category": "Nautilus",
         "enablement": "nautilus.active"
       },
@@ -339,7 +339,7 @@
         "nautilus.tts.autoplay": {
           "type": "boolean",
           "default": true,
-          "description": "Read narration aloud automatically when a step opens."
+          "description": "Start playing a step automatically when it opens (otherwise press ▶ Play)."
         },
         "nautilus.tts.voice": {
           "type": "string",
@@ -454,11 +454,6 @@
             "walkthrough_loaded": "context",
             "walkthrough_finished": "wake"
           }
-        },
-        "nautilus.subtitles.enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Follow the narration in the walkthrough panel: the sentence being spoken is highlighted (or shown under the step when the narration isn't written as sentences)."
         },
         "nautilus.narration.followCode": {
           "type": "string",

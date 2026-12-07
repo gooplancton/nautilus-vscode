@@ -194,7 +194,7 @@ export class Stage {
         path,
         uri: right,
         diff: { range, left, right, status: file?.status, patch: d.perFile[path], files: d.files },
-        label: `${path} (${range.label})`,
+        label: `${path} (${range.label.replace(/\b[0-9a-f]{40}\b/g, (h) => h.slice(0, 7))})`,
       };
     }
     if (!t.path) {

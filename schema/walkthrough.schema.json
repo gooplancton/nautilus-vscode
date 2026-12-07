@@ -6,9 +6,9 @@
       "type": "string"
     },
     "version": {
-      "description": "Schema version (1).",
+      "description": "Schema version (2).",
       "type": "number",
-      "const": 1
+      "const": 2
     },
     "title": {
       "type": "string"
@@ -25,6 +25,27 @@
     "branch": {
       "description": "Branch the commit was on when written, for display (\"written on main\").",
       "type": "string"
+    },
+    "reached": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "string",
+          "description": "Id of the furthest main-path step played."
+        },
+        "command": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "How many of its (expanded) commands have played."
+        }
+      },
+      "required": [
+        "step",
+        "command"
+      ],
+      "additionalProperties": false,
+      "description": "How far the learner has got (managed by Nautilus). Earlier content stays revealed; later content is hidden."
     },
     "task": {
       "description": "Present on guided-task walkthroughs (writing new code step by step).",
@@ -93,7 +114,7 @@
         "type": "object",
         "properties": {
           "id": {
-            "description": "Stable identifier (letters, digits, - _ .). Auto-assigned if omitted. Used by MCP tools to address steps.",
+            "description": "Stable identifier (letters, digits, - _ .). Auto-assigned if omitted.",
             "type": "string",
             "pattern": "^[A-Za-z0-9_.-]+$"
           },
@@ -102,883 +123,201 @@
             "description": "Short step title."
           },
           "part": {
-            "description": "Name of the part (chapter) this step belongs to, e.g. \"Book building\". A part is a run of consecutive main-path steps with the same value; detour steps belong to the part of the step they branch from.",
+            "description": "Name of the part (chapter) this step belongs to. A part is a run of consecutive main-path steps with the same value.",
             "type": "string",
             "minLength": 1
           },
-          "blocks": {
+          "do": {
             "type": "array",
             "items": {
-              "oneOf": [
+              "anyOf": [
                 {
                   "type": "object",
                   "properties": {
-                    "type": {
-                      "type": "string",
-                      "const": "narrate"
-                    },
-                    "lines": {
-                      "description": "Preferred: narration as aligned lines, one sentence each. `say` is spoken, `show` is the subtitle, so each can be written for its medium and the subtitles stay in sync.",
-                      "minItems": 1,
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "say": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "Exactly what the voice pronounces: plain words, no Markdown or symbols. Spell acronyms with hyphens (\"A-P-I\", \"H-T-T-P\"), split identifiers into words (\"the Order Service A-P-I\"), write file names and versions as spoken (\"the checkout T-S file\", \"version two\")."
-                          },
-                          "show": {
-                            "description": "The subtitle / panel text for this line (inline Markdown), with real identifiers: \"The `OrderServiceAPI` validates the cart.\" Defaults to `say`.",
-                            "type": "string"
-                          },
-                          "paragraph": {
-                            "description": "Start a new paragraph in the panel before this line.",
-                            "type": "boolean"
-                          },
-                          "nodes": {
-                            "description": "Diagram node ids to emphasize while this line is spoken (with a diagram block in the same step).",
-                            "type": "array",
-                            "items": {
-                              "type": "string"
-                            }
-                          },
-                          "at": {
-                            "description": "The code this line talks about, highlighted inside the spotlight while it is spoken (e.g. { \"match\": \"return withRetry(\" }). Lets the learner follow the explanation in the code.",
-                            "type": "object",
-                            "properties": {
-                              "path": {
-                                "description": "Defaults to the file of the step's spotlight.",
-                                "type": "string"
-                              },
-                              "symbol": {
-                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
-                                "type": "string"
-                              },
-                              "match": {
-                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
-                                "type": "string"
-                              },
-                              "endMatch": {
-                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
-                                "type": "string"
-                              },
-                              "lines": {
-                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
-                                "type": "array",
-                                "items": [
-                                  {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 9007199254740991
-                                  },
-                                  {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 9007199254740991
-                                  }
-                                ],
-                                "additionalItems": false,
-                                "minItems": 2,
-                                "maxItems": 2
-                              },
-                              "side": {
-                                "description": "In a diff step: which side of the diff the line numbers / text refer to. Defaults to the side of the diff's first focus.",
-                                "type": "string",
-                                "enum": [
-                                  "old",
-                                  "new"
-                                ]
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "required": [
-                          "say"
-                        ],
-                        "additionalProperties": false,
-                        "description": "One sentence of narration: what is said, and what is shown as its subtitle."
-                      }
-                    },
-                    "text": {
-                      "description": "Simple form (Markdown): shown and spoken. Identifiers in backticks are converted for speech automatically. Use `lines` for control.",
-                      "type": "string"
-                    },
-                    "speech": {
-                      "description": "With `text` only: plain-text override for what is spoken (subtitles then show this too). Prefer `lines`.",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ],
-                  "additionalProperties": false,
-                  "description": "Narration: read aloud (text-to-speech) with synchronized subtitles, and shown in the panel."
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "type": {
-                      "type": "string",
-                      "const": "markdown"
-                    },
-                    "text": {
-                      "type": "string",
-                      "description": "Content shown in the panel, not spoken (Markdown)."
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "text"
-                  ],
-                  "additionalProperties": false,
-                  "description": "Silent rich text: tables, lists, code snippets, links."
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "type": {
-                      "type": "string",
-                      "const": "spotlight"
-                    },
-                    "at": {
-                      "anyOf": [
-                        {
-                          "type": "object",
-                          "properties": {
-                            "path": {
-                              "type": "string",
-                              "minLength": 1,
-                              "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
-                            },
-                            "symbol": {
-                              "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
-                              "type": "string"
-                            },
-                            "match": {
-                              "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
-                              "type": "string"
-                            },
-                            "endMatch": {
-                              "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
-                              "type": "string"
-                            },
-                            "lines": {
-                              "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
-                              "type": "array",
-                              "items": [
-                                {
-                                  "type": "integer",
-                                  "minimum": 1,
-                                  "maximum": 9007199254740991
-                                },
-                                {
-                                  "type": "integer",
-                                  "minimum": 1,
-                                  "maximum": 9007199254740991
-                                }
-                              ],
-                              "additionalItems": false,
-                              "minItems": 2,
-                              "maxItems": 2
-                            }
-                          },
-                          "required": [
-                            "path"
-                          ],
-                          "additionalProperties": false,
-                          "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
-                        },
-                        {
-                          "minItems": 1,
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "properties": {
-                              "path": {
-                                "type": "string",
-                                "minLength": 1,
-                                "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
-                              },
-                              "symbol": {
-                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
-                                "type": "string"
-                              },
-                              "match": {
-                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
-                                "type": "string"
-                              },
-                              "endMatch": {
-                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
-                                "type": "string"
-                              },
-                              "lines": {
-                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
-                                "type": "array",
-                                "items": [
-                                  {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 9007199254740991
-                                  },
-                                  {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 9007199254740991
-                                  }
-                                ],
-                                "additionalItems": false,
-                                "minItems": 2,
-                                "maxItems": 2
-                              }
-                            },
-                            "required": [
-                              "path"
-                            ],
-                            "additionalProperties": false,
-                            "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
-                          }
-                        }
-                      ],
-                      "description": "Location(s) to keep bright. Everything else in those files is dimmed. The first one is revealed."
-                    },
-                    "note": {
-                      "description": "Short inline annotation rendered at the end of the first focused line.",
-                      "type": "string"
-                    },
-                    "dim": {
-                      "description": "Opacity of dimmed code, 0.05–1 (default 0.3).",
-                      "type": "number",
-                      "minimum": 0.05,
-                      "maximum": 1
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "at"
-                  ],
-                  "additionalProperties": false,
-                  "description": "Spotlight: opens the file, dims everything except the focused code."
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "type": {
-                      "type": "string",
-                      "const": "highlight"
-                    },
-                    "targets": {
-                      "minItems": 1,
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "at": {
-                            "type": "object",
-                            "properties": {
-                              "path": {
-                                "type": "string",
-                                "minLength": 1,
-                                "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
-                              },
-                              "symbol": {
-                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
-                                "type": "string"
-                              },
-                              "match": {
-                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
-                                "type": "string"
-                              },
-                              "endMatch": {
-                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
-                                "type": "string"
-                              },
-                              "lines": {
-                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
-                                "type": "array",
-                                "items": [
-                                  {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 9007199254740991
-                                  },
-                                  {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 9007199254740991
-                                  }
-                                ],
-                                "additionalItems": false,
-                                "minItems": 2,
-                                "maxItems": 2
-                              }
-                            },
-                            "required": [
-                              "path"
-                            ],
-                            "additionalProperties": false,
-                            "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
-                          },
-                          "note": {
-                            "description": "Inline annotation for this target.",
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "at"
-                        ],
-                        "additionalProperties": false
-                      }
-                    },
-                    "reveal": {
-                      "description": "Open/reveal the first target (default true).",
-                      "type": "boolean"
-                    },
-                    "dim": {
-                      "description": "Also dim the code around the targets, like a spotlight (opacity of the rest, e.g. 0.3). Default: no dimming.",
-                      "type": "number",
-                      "minimum": 0.05,
-                      "maximum": 1
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "targets"
-                  ],
-                  "additionalProperties": false,
-                  "description": "Highlight several ranges (possibly across files) without dimming, each with an optional note."
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "type": {
-                      "type": "string",
-                      "const": "quiz"
-                    },
-                    "question": {
-                      "type": "string",
-                      "description": "The question (Markdown)."
-                    },
-                    "kind": {
-                      "description": "single = one correct option, multiple = select all that apply, free = free-text answer graded by the agent. Default single.",
-                      "type": "string",
-                      "enum": [
-                        "single",
-                        "multiple",
-                        "free"
-                      ]
-                    },
-                    "options": {
-                      "description": "Required for single/multiple.",
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "text": {
-                            "type": "string",
-                            "description": "Option text (Markdown)."
-                          },
-                          "correct": {
-                            "description": "Whether this option is correct.",
-                            "type": "boolean"
-                          },
-                          "explain": {
-                            "description": "Explanation shown after answering (Markdown).",
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "text"
-                        ],
-                        "additionalProperties": false
-                      }
-                    },
-                    "answer": {
-                      "description": "Reference answer for free-text questions; given to the grading agent, revealed after grading.",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "question"
-                  ],
-                  "additionalProperties": false,
-                  "description": "Quiz: multiple choice is graded locally, free-text is graded by the agent over MCP."
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "type": {
-                      "type": "string",
-                      "const": "exercise"
-                    },
-                    "prompt": {
-                      "type": "string",
-                      "description": "What the learner should implement or change (Markdown)."
-                    },
-                    "files": {
-                      "description": "Workspace-relative files the learner is expected to edit. Snapshotted when the step starts so a diff can be sent for grading. If omitted, `git diff` is used.",
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "hints": {
-                      "description": "Progressive hints revealed one at a time (Markdown).",
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "solution": {
-                      "description": "Reference solution / explanation, revealable after a first attempt (Markdown).",
-                      "type": "string"
-                    },
-                    "grading": {
-                      "description": "agent (default): submission diff is sent to the agent via MCP for review. self: learner marks it done.",
-                      "type": "string",
-                      "enum": [
-                        "agent",
-                        "self"
-                      ]
-                    },
-                    "rubric": {
-                      "description": "Hidden grading criteria for the agent. Not shown to the learner.",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "prompt"
-                  ],
-                  "additionalProperties": false,
-                  "description": "Hands-on exercise. The learner edits real code and submits; the agent reviews the diff."
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "type": {
-                      "type": "string",
-                      "const": "command"
-                    },
-                    "label": {
-                      "type": "string",
-                      "description": "Button label, e.g. \"Run the router tests\"."
-                    },
-                    "command": {
-                      "type": "string",
-                      "description": "Shell command, run in a VS Code terminal only after the learner clicks."
-                    },
-                    "cwd": {
-                      "description": "Working directory relative to the workspace root.",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "label",
-                    "command"
-                  ],
-                  "additionalProperties": false,
-                  "description": "A button that runs a shell command in the integrated terminal (always user-initiated)."
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "type": {
-                      "type": "string",
-                      "const": "decision"
-                    },
-                    "id": {
-                      "type": "string",
-                      "pattern": "^[A-Za-z0-9_.-]+$",
-                      "description": "Stable id, used to report the choice."
-                    },
-                    "question": {
-                      "type": "string",
-                      "description": "The decision to make, e.g. \"Where should the retry policy live?\" (Markdown)."
-                    },
-                    "options": {
-                      "minItems": 2,
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "label": {
-                            "type": "string",
-                            "description": "Short option name."
-                          },
-                          "detail": {
-                            "description": "Trade-offs of this option (Markdown).",
-                            "type": "string"
-                          },
-                          "recommended": {
-                            "description": "The agent's recommendation.",
-                            "type": "boolean"
-                          }
-                        },
-                        "required": [
-                          "label"
-                        ],
-                        "additionalProperties": false
-                      }
-                    },
-                    "allowOther": {
-                      "description": "Let the learner describe another option. Default true.",
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "id",
-                    "question",
-                    "options"
-                  ],
-                  "additionalProperties": false,
-                  "description": "A choice for the learner (approach, naming, trade-off). The answer is sent to the agent."
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "type": {
-                      "type": "string",
-                      "const": "diagram"
-                    },
-                    "mermaid": {
-                      "type": "string",
-                      "description": "Mermaid source (flowchart, sequenceDiagram, classDiagram, stateDiagram, erDiagram…). Use short node ids, e.g. \"flowchart LR\n  api[HTTP API] --> svc[OrderService]\"."
-                    },
-                    "caption": {
-                      "description": "Caption under the diagram (Markdown).",
-                      "type": "string"
-                    },
-                    "links": {
-                      "description": "Node id → code location: clicking the node spotlights that code.",
-                      "type": "object",
-                      "propertyNames": {
-                        "type": "string"
-                      },
-                      "additionalProperties": {
-                        "type": "object",
-                        "properties": {
-                          "path": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
-                          },
-                          "symbol": {
-                            "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
-                            "type": "string"
-                          },
-                          "match": {
-                            "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
-                            "type": "string"
-                          },
-                          "endMatch": {
-                            "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
-                            "type": "string"
-                          },
-                          "lines": {
-                            "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
-                            "type": "array",
-                            "items": [
-                              {
-                                "type": "integer",
-                                "minimum": 1,
-                                "maximum": 9007199254740991
-                              },
-                              {
-                                "type": "integer",
-                                "minimum": 1,
-                                "maximum": 9007199254740991
-                              }
-                            ],
-                            "additionalItems": false,
-                            "minItems": 2,
-                            "maxItems": 2
-                          }
-                        },
-                        "required": [
-                          "path"
-                        ],
-                        "additionalProperties": false,
-                        "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
-                      }
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "mermaid"
-                  ],
-                  "additionalProperties": false,
-                  "description": "Architecture / flow diagram (Mermaid). Narration lines can emphasize nodes via `nodes`."
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "type": {
-                      "type": "string",
-                      "const": "diff"
-                    },
-                    "range": {
-                      "type": "string",
-                      "description": "What to show: a commit (\"abc123\", \"HEAD\"), a range (\"A..B\"), a PR-style range (\"main...feature\": changes on feature since it branched), or \"worktree\" (uncommitted changes)."
-                    },
-                    "files": {
-                      "description": "Only these files (workspace-relative). Default: all files in the range.",
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "focus": {
-                      "description": "The part(s) of the change this step is about. The diff editor opens on the first one, scrolled to it, with everything else dimmed on both sides.",
-                      "anyOf": [
-                        {
-                          "type": "object",
-                          "properties": {
-                            "path": {
-                              "type": "string",
-                              "minLength": 1,
-                              "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
-                            },
-                            "symbol": {
-                              "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
-                              "type": "string"
-                            },
-                            "match": {
-                              "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
-                              "type": "string"
-                            },
-                            "endMatch": {
-                              "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
-                              "type": "string"
-                            },
-                            "lines": {
-                              "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
-                              "type": "array",
-                              "items": [
-                                {
-                                  "type": "integer",
-                                  "minimum": 1,
-                                  "maximum": 9007199254740991
-                                },
-                                {
-                                  "type": "integer",
-                                  "minimum": 1,
-                                  "maximum": 9007199254740991
-                                }
-                              ],
-                              "additionalItems": false,
-                              "minItems": 2,
-                              "maxItems": 2
-                            },
-                            "side": {
-                              "description": "Which side `lines` / `match` refer to: \"new\" (default, the code after the change) or \"old\" (before it: use this for deleted or rewritten code).",
-                              "type": "string",
-                              "enum": [
-                                "old",
-                                "new"
-                              ]
-                            },
-                            "note": {
-                              "description": "Inline annotation on the focused code.",
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "path"
-                          ],
-                          "additionalProperties": false,
-                          "description": "A part of a diff: a file, and a range on one side. The matching range on the other side is lit too."
-                        },
-                        {
-                          "minItems": 1,
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "properties": {
-                              "path": {
-                                "type": "string",
-                                "minLength": 1,
-                                "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
-                              },
-                              "symbol": {
-                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
-                                "type": "string"
-                              },
-                              "match": {
-                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
-                                "type": "string"
-                              },
-                              "endMatch": {
-                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
-                                "type": "string"
-                              },
-                              "lines": {
-                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
-                                "type": "array",
-                                "items": [
-                                  {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 9007199254740991
-                                  },
-                                  {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 9007199254740991
-                                  }
-                                ],
-                                "additionalItems": false,
-                                "minItems": 2,
-                                "maxItems": 2
-                              },
-                              "side": {
-                                "description": "Which side `lines` / `match` refer to: \"new\" (default, the code after the change) or \"old\" (before it: use this for deleted or rewritten code).",
-                                "type": "string",
-                                "enum": [
-                                  "old",
-                                  "new"
-                                ]
-                              },
-                              "note": {
-                                "description": "Inline annotation on the focused code.",
-                                "type": "string"
-                              }
-                            },
-                            "required": [
-                              "path"
-                            ],
-                            "additionalProperties": false,
-                            "description": "A part of a diff: a file, and a range on one side. The matching range on the other side is lit too."
-                          }
-                        }
-                      ]
-                    },
                     "open": {
-                      "description": "Open the first file in the diff editor when the step starts (default true).",
-                      "type": "boolean"
-                    },
-                    "note": {
-                      "description": "Short note shown above the file list (Markdown).",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "range"
-                  ],
-                  "additionalProperties": false,
-                  "description": "Walk through a commit or PR: the changed files with a hunk preview, opening in the VS Code diff editor (on `focus` when given)."
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "type": {
-                      "type": "string",
-                      "const": "trace"
-                    },
-                    "title": {
-                      "description": "e.g. \"From the HTTP handler to the database\".",
-                      "type": "string"
-                    },
-                    "hops": {
-                      "minItems": 2,
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "at": {
-                            "type": "object",
-                            "properties": {
-                              "path": {
-                                "type": "string",
-                                "minLength": 1,
-                                "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
-                              },
-                              "symbol": {
-                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
-                                "type": "string"
-                              },
-                              "match": {
-                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
-                                "type": "string"
-                              },
-                              "endMatch": {
-                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
-                                "type": "string"
-                              },
-                              "lines": {
-                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
-                                "type": "array",
-                                "items": [
-                                  {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 9007199254740991
-                                  },
-                                  {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 9007199254740991
-                                  }
-                                ],
-                                "additionalItems": false,
-                                "minItems": 2,
-                                "maxItems": 2
-                              }
-                            },
-                            "required": [
-                              "path"
-                            ],
-                            "additionalProperties": false,
-                            "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
-                          },
-                          "say": {
-                            "description": "Spoken while this hop is spotlighted (same rules as narration `say`).",
-                            "type": "string"
-                          },
-                          "show": {
-                            "description": "Subtitle / label for this hop (Markdown). Defaults to `say`, then the symbol.",
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "at"
-                        ],
-                        "additionalProperties": false
-                      },
-                      "description": "The call chain, in call order. The learner steps through it hop by hop (Next hop); each hop is narrated when shown."
-                    },
-                    "autoplay": {
-                      "description": "Play all hops in one go when the step opens, instead of hop by hop on click. Default false.",
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "hops"
-                  ],
-                  "additionalProperties": false,
-                  "description": "Animated tour through a call chain: hop by hop, the spotlight follows the calls while each hop is narrated."
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "type": {
-                      "type": "string",
-                      "const": "history"
-                    },
-                    "at": {
                       "type": "object",
                       "properties": {
                         "path": {
+                          "description": "Workspace-relative file. Required unless `diff` is given.",
+                          "type": "string"
+                        },
+                        "symbol": {
+                          "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                          "type": "string"
+                        },
+                        "match": {
+                          "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                          "type": "string"
+                        },
+                        "endMatch": {
+                          "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                          "type": "string"
+                        },
+                        "lines": {
+                          "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                          "type": "array",
+                          "items": [
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            }
+                          ],
+                          "additionalItems": false,
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        "commit": {
+                          "description": "Show the file as it was at this commit (read-only).",
                           "type": "string",
-                          "minLength": 1,
-                          "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                          "pattern": "^[0-9a-f]{7,40}$"
+                        },
+                        "diff": {
+                          "description": "Open a diff instead: a commit (\"abc123\"), a range (\"A..B\"), a PR-style range (\"main...feature\"), or \"worktree\". With `path`, that file's diff; without, the first changed file.",
+                          "type": "string"
+                        },
+                        "dim": {
+                          "description": "Dim the rest of the file to this opacity. Default 0.3 when an anchor is given, else no dimming.",
+                          "type": "number",
+                          "minimum": 0.05,
+                          "maximum": 1
+                        },
+                        "note": {
+                          "description": "Inline annotation on the anchored code.",
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false,
+                      "description": "Open a file, a file at a commit, or a diff, and make it the current target. With an anchor, it is revealed and spotlighted."
+                    }
+                  },
+                  "required": [
+                    "open"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Open a file, a file at a commit, or a diff."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "highlight": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "description": "Defaults to the file of the last `open`.",
+                          "type": "string"
+                        },
+                        "symbol": {
+                          "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                          "type": "string"
+                        },
+                        "match": {
+                          "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                          "type": "string"
+                        },
+                        "endMatch": {
+                          "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                          "type": "string"
+                        },
+                        "lines": {
+                          "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                          "type": "array",
+                          "items": [
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            }
+                          ],
+                          "additionalItems": false,
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        "side": {
+                          "description": "When a diff is open: \"new\" (default, after the change) or \"old\" (before it: for deleted or rewritten code).",
+                          "type": "string",
+                          "enum": [
+                            "old",
+                            "new"
+                          ]
+                        },
+                        "color": {
+                          "description": "focus (default), added, removed, warning or info. Theme-aware.",
+                          "type": "string",
+                          "enum": [
+                            "focus",
+                            "added",
+                            "removed",
+                            "warning",
+                            "info"
+                          ]
+                        },
+                        "note": {
+                          "description": "Inline annotation at the end of the first highlighted line.",
+                          "type": "string"
+                        },
+                        "id": {
+                          "description": "Name it to keep it on screen until `clear`ed (several can coexist). Without an id it lasts until the next highlight or open.",
+                          "type": "string"
+                        },
+                        "dim": {
+                          "description": "Also dim the rest of the file to this opacity.",
+                          "type": "number",
+                          "minimum": 0.05,
+                          "maximum": 1
+                        }
+                      },
+                      "additionalProperties": false,
+                      "description": "Light up code in the current target."
+                    }
+                  },
+                  "required": [
+                    "highlight"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Light up code in the current target."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "clear": {
+                      "anyOf": [
+                        {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "description": "true: every highlight and the dimming; a string: the highlight with that id."
+                    }
+                  },
+                  "required": [
+                    "clear"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Remove highlights."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "scroll": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "description": "Defaults to the file of the last `open`.",
+                          "type": "string"
                         },
                         "symbol": {
                           "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
@@ -1012,58 +351,1494 @@
                           "maxItems": 2
                         }
                       },
-                      "required": [
-                        "path"
-                      ],
                       "additionalProperties": false,
-                      "description": "The snippet, as it is today. Its line history comes from `git log -L` (call `snippet_history` to see it while writing)."
-                    },
-                    "title": {
-                      "description": "e.g. \"How the retry budget came to be\".",
-                      "type": "string"
-                    },
-                    "revisions": {
-                      "description": "The story, oldest first: where the snippet came from and why, each meaningful change, then today. Default: every commit that touched it, with their subjects.",
-                      "minItems": 1,
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "commit": {
-                            "description": "A commit that changed the snippet (from `snippet_history`). Omit for the snippet as it is today (normally the last entry).",
-                            "type": "string",
-                            "pattern": "^[0-9a-f]{7,40}$"
-                          },
-                          "say": {
-                            "description": "Spoken while this revision is shown (same rules as narration `say`).",
-                            "type": "string"
-                          },
-                          "show": {
-                            "description": "Subtitle / label for this revision (Markdown). Defaults to `say`, then the commit subject.",
-                            "type": "string"
-                          }
-                        },
-                        "additionalProperties": false
-                      }
-                    },
-                    "autoplay": {
-                      "description": "Play all revisions in one go when the step opens. Default false (revision by revision, like a trace).",
-                      "type": "boolean"
+                      "description": "Code in the current file (or another one with `path`): symbol, match/endMatch or lines."
                     }
                   },
                   "required": [
-                    "type",
-                    "at"
+                    "scroll"
                   ],
                   "additionalProperties": false,
-                  "description": "The history of a snippet: revision by revision from its original purpose to today, each shown as that commit's diff of the snippet."
+                  "description": "Scroll to code without highlighting it."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "say": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "One or two sentences, exactly as the voice pronounces them: plain words, no Markdown or symbols. Spell acronyms with hyphens (\"A-P-I\"), split identifiers into words (\"the Order Service A-P-I\")."
+                    },
+                    "show": {
+                      "description": "The subtitle / transcript text (inline Markdown), with real identifiers. Defaults to `say`.",
+                      "type": "string"
+                    },
+                    "at": {
+                      "description": "Highlight this only while the sentence is spoken (follow-along within the sentence).",
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "description": "Defaults to the file of the last `open`.",
+                          "type": "string"
+                        },
+                        "symbol": {
+                          "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                          "type": "string"
+                        },
+                        "match": {
+                          "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                          "type": "string"
+                        },
+                        "endMatch": {
+                          "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                          "type": "string"
+                        },
+                        "lines": {
+                          "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                          "type": "array",
+                          "items": [
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            }
+                          ],
+                          "additionalItems": false,
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        "side": {
+                          "description": "When a diff is open: \"new\" (default, after the change) or \"old\" (before it: for deleted or rewritten code).",
+                          "type": "string",
+                          "enum": [
+                            "old",
+                            "new"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "nodes": {
+                      "description": "Diagram node ids to emphasize while it is spoken.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "say"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Speak one or two sentences and add them to the transcript."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "wait": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 10000,
+                      "description": "Milliseconds."
+                    }
+                  },
+                  "required": [
+                    "wait"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Pause playback briefly (pacing)."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "pause": {
+                      "anyOf": [
+                        {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "description": "true, or the Next button label (e.g. \"Show me the tests ›\")."
+                    }
+                  },
+                  "required": [
+                    "pause"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Stop until the learner presses Next."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "markdown": {
+                      "type": "string",
+                      "description": "Text shown in the transcript, not spoken (Markdown)."
+                    }
+                  },
+                  "required": [
+                    "markdown"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "diagram": {
+                      "type": "object",
+                      "properties": {
+                        "mermaid": {
+                          "type": "string",
+                          "description": "Mermaid source. Use short node ids, e.g. \"flowchart LR\n  api[HTTP API] --> svc[OrderService]\"."
+                        },
+                        "caption": {
+                          "description": "Caption (Markdown).",
+                          "type": "string"
+                        },
+                        "links": {
+                          "description": "Node id → code location: clicking the node spotlights that code.",
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                              },
+                              "symbol": {
+                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                "type": "string"
+                              },
+                              "match": {
+                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                "type": "string"
+                              },
+                              "endMatch": {
+                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                "type": "string"
+                              },
+                              "lines": {
+                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                "type": "array",
+                                "items": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                ],
+                                "additionalItems": false,
+                                "minItems": 2,
+                                "maxItems": 2
+                              }
+                            },
+                            "required": [
+                              "path"
+                            ],
+                            "additionalProperties": false,
+                            "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
+                          }
+                        }
+                      },
+                      "required": [
+                        "mermaid"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Architecture / flow diagram. Later `say`s can emphasize nodes with `nodes`."
+                    }
+                  },
+                  "required": [
+                    "diagram"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "run": {
+                      "type": "object",
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "description": "Button label, e.g. \"Run the router tests\"."
+                        },
+                        "command": {
+                          "type": "string",
+                          "description": "Shell command, run in a terminal only when the learner clicks."
+                        },
+                        "cwd": {
+                          "description": "Working directory relative to the workspace root.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "label",
+                        "command"
+                      ],
+                      "additionalProperties": false,
+                      "description": "A button that runs a shell command (always learner-initiated)."
+                    }
+                  },
+                  "required": [
+                    "run"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "quiz": {
+                      "type": "object",
+                      "properties": {
+                        "question": {
+                          "type": "string",
+                          "description": "The question (Markdown)."
+                        },
+                        "kind": {
+                          "description": "single = one correct option, multiple = select all that apply, free = free-text answer graded by the agent. Default single.",
+                          "type": "string",
+                          "enum": [
+                            "single",
+                            "multiple",
+                            "free"
+                          ]
+                        },
+                        "options": {
+                          "description": "Required for single/multiple.",
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string",
+                                "description": "Option text (Markdown)."
+                              },
+                              "correct": {
+                                "type": "boolean"
+                              },
+                              "explain": {
+                                "description": "Explanation shown after answering (Markdown).",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "answer": {
+                          "description": "Reference answer for free-text questions; given to the grading agent, revealed after grading.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "question"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Quiz: multiple choice is graded locally, free-text by the agent."
+                    }
+                  },
+                  "required": [
+                    "quiz"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Show a quiz and stop until it is answered or skipped."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "exercise": {
+                      "type": "object",
+                      "properties": {
+                        "prompt": {
+                          "type": "string",
+                          "description": "What the learner should implement or change (Markdown)."
+                        },
+                        "files": {
+                          "description": "Workspace-relative files the learner will edit (snapshotted when the step starts, to diff the submission).",
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "hints": {
+                          "description": "Progressive hints revealed one at a time (Markdown).",
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "solution": {
+                          "description": "Reference solution, revealable after a first attempt (Markdown).",
+                          "type": "string"
+                        },
+                        "grading": {
+                          "description": "agent (default): you review the diff. self: the learner marks it done.",
+                          "type": "string",
+                          "enum": [
+                            "agent",
+                            "self"
+                          ]
+                        },
+                        "rubric": {
+                          "description": "Hidden grading criteria for you.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "prompt"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Hands-on exercise: the learner edits real code and submits; you review the diff."
+                    }
+                  },
+                  "required": [
+                    "exercise"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Show an exercise and stop."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "decision": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_.-]+$",
+                          "description": "Stable id, used to report the choice."
+                        },
+                        "question": {
+                          "type": "string",
+                          "description": "The decision to make (Markdown)."
+                        },
+                        "options": {
+                          "minItems": 2,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "label": {
+                                "type": "string"
+                              },
+                              "detail": {
+                                "description": "Trade-offs (Markdown).",
+                                "type": "string"
+                              },
+                              "recommended": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "label"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "allowOther": {
+                          "description": "Let the learner describe another option. Default true.",
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "question",
+                        "options"
+                      ],
+                      "additionalProperties": false,
+                      "description": "A choice for the learner; the answer is sent to the agent."
+                    }
+                  },
+                  "required": [
+                    "decision"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Ask the learner to choose, and stop."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "trace": {
+                      "type": "object",
+                      "properties": {
+                        "title": {
+                          "description": "e.g. \"From the HTTP handler to the database\".",
+                          "type": "string"
+                        },
+                        "hops": {
+                          "minItems": 2,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "at": {
+                                "type": "object",
+                                "properties": {
+                                  "path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                                  },
+                                  "symbol": {
+                                    "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                    "type": "string"
+                                  },
+                                  "match": {
+                                    "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                    "type": "string"
+                                  },
+                                  "endMatch": {
+                                    "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                    "type": "string"
+                                  },
+                                  "lines": {
+                                    "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                    "type": "array",
+                                    "items": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 9007199254740991
+                                      }
+                                    ],
+                                    "additionalItems": false,
+                                    "minItems": 2,
+                                    "maxItems": 2
+                                  }
+                                },
+                                "required": [
+                                  "path"
+                                ],
+                                "additionalProperties": false,
+                                "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
+                              },
+                              "say": {
+                                "description": "Spoken while this hop is shown (one or two sentences).",
+                                "type": "string"
+                              },
+                              "show": {
+                                "description": "Subtitle (Markdown). Defaults to `say`.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "at"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "autoplay": {
+                          "description": "No pause between hops. Default false (Next hop ›).",
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "hops"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Shorthand: per hop, open it spotlighted, say its line, pause."
+                    }
+                  },
+                  "required": [
+                    "trace"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "history": {
+                      "type": "object",
+                      "properties": {
+                        "at": {
+                          "type": "object",
+                          "properties": {
+                            "path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                            },
+                            "symbol": {
+                              "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                              "type": "string"
+                            },
+                            "match": {
+                              "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                              "type": "string"
+                            },
+                            "endMatch": {
+                              "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                              "type": "string"
+                            },
+                            "lines": {
+                              "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                              "type": "array",
+                              "items": [
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              ],
+                              "additionalItems": false,
+                              "minItems": 2,
+                              "maxItems": 2
+                            }
+                          },
+                          "required": [
+                            "path"
+                          ],
+                          "additionalProperties": false,
+                          "description": "The snippet, as it is today (call `snippet_history` on it while writing)."
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "revisions": {
+                          "description": "The story, oldest first. Default: every commit that touched the snippet.",
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "commit": {
+                                "description": "A commit that changed the snippet. Omit for the code today (normally the last revision).",
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{7,40}$"
+                              },
+                              "say": {
+                                "description": "Spoken while this revision is shown (one or two sentences).",
+                                "type": "string"
+                              },
+                              "show": {
+                                "description": "Subtitle (Markdown). Defaults to `say`.",
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "autoplay": {
+                          "description": "No pause between revisions. Default false (Next revision ›).",
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "at"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Shorthand: per revision, open that commit's diff of the snippet, highlight it, say its line, pause."
+                    }
+                  },
+                  "required": [
+                    "history"
+                  ],
+                  "additionalProperties": false
                 }
               ]
             },
-            "description": "Building blocks, executed/rendered together in order."
+            "description": "The step as a script: commands executed in order. The transcript reveals as they play."
+          },
+          "discussion": {
+            "description": "Questions about this step and their answers (managed by Nautilus and the agent).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "enum": [
+                    "you",
+                    "agent"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "description": "The question, or the answer (Markdown)."
+                },
+                "questionId": {
+                  "description": "Set on questions (and the answers to them).",
+                  "type": "string"
+                },
+                "do": {
+                  "description": "Agent answers: commands run when the answer arrives (scene commands, say, markdown).",
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "open": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "description": "Workspace-relative file. Required unless `diff` is given.",
+                                "type": "string"
+                              },
+                              "symbol": {
+                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                "type": "string"
+                              },
+                              "match": {
+                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                "type": "string"
+                              },
+                              "endMatch": {
+                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                "type": "string"
+                              },
+                              "lines": {
+                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                "type": "array",
+                                "items": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                ],
+                                "additionalItems": false,
+                                "minItems": 2,
+                                "maxItems": 2
+                              },
+                              "commit": {
+                                "description": "Show the file as it was at this commit (read-only).",
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{7,40}$"
+                              },
+                              "diff": {
+                                "description": "Open a diff instead: a commit (\"abc123\"), a range (\"A..B\"), a PR-style range (\"main...feature\"), or \"worktree\". With `path`, that file's diff; without, the first changed file.",
+                                "type": "string"
+                              },
+                              "dim": {
+                                "description": "Dim the rest of the file to this opacity. Default 0.3 when an anchor is given, else no dimming.",
+                                "type": "number",
+                                "minimum": 0.05,
+                                "maximum": 1
+                              },
+                              "note": {
+                                "description": "Inline annotation on the anchored code.",
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false,
+                            "description": "Open a file, a file at a commit, or a diff, and make it the current target. With an anchor, it is revealed and spotlighted."
+                          }
+                        },
+                        "required": [
+                          "open"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Open a file, a file at a commit, or a diff."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "highlight": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "description": "Defaults to the file of the last `open`.",
+                                "type": "string"
+                              },
+                              "symbol": {
+                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                "type": "string"
+                              },
+                              "match": {
+                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                "type": "string"
+                              },
+                              "endMatch": {
+                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                "type": "string"
+                              },
+                              "lines": {
+                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                "type": "array",
+                                "items": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                ],
+                                "additionalItems": false,
+                                "minItems": 2,
+                                "maxItems": 2
+                              },
+                              "side": {
+                                "description": "When a diff is open: \"new\" (default, after the change) or \"old\" (before it: for deleted or rewritten code).",
+                                "type": "string",
+                                "enum": [
+                                  "old",
+                                  "new"
+                                ]
+                              },
+                              "color": {
+                                "description": "focus (default), added, removed, warning or info. Theme-aware.",
+                                "type": "string",
+                                "enum": [
+                                  "focus",
+                                  "added",
+                                  "removed",
+                                  "warning",
+                                  "info"
+                                ]
+                              },
+                              "note": {
+                                "description": "Inline annotation at the end of the first highlighted line.",
+                                "type": "string"
+                              },
+                              "id": {
+                                "description": "Name it to keep it on screen until `clear`ed (several can coexist). Without an id it lasts until the next highlight or open.",
+                                "type": "string"
+                              },
+                              "dim": {
+                                "description": "Also dim the rest of the file to this opacity.",
+                                "type": "number",
+                                "minimum": 0.05,
+                                "maximum": 1
+                              }
+                            },
+                            "additionalProperties": false,
+                            "description": "Light up code in the current target."
+                          }
+                        },
+                        "required": [
+                          "highlight"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Light up code in the current target."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "clear": {
+                            "anyOf": [
+                              {
+                                "type": "boolean",
+                                "const": true
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ],
+                            "description": "true: every highlight and the dimming; a string: the highlight with that id."
+                          }
+                        },
+                        "required": [
+                          "clear"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Remove highlights."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "scroll": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "description": "Defaults to the file of the last `open`.",
+                                "type": "string"
+                              },
+                              "symbol": {
+                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                "type": "string"
+                              },
+                              "match": {
+                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                "type": "string"
+                              },
+                              "endMatch": {
+                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                "type": "string"
+                              },
+                              "lines": {
+                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                "type": "array",
+                                "items": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                ],
+                                "additionalItems": false,
+                                "minItems": 2,
+                                "maxItems": 2
+                              }
+                            },
+                            "additionalProperties": false,
+                            "description": "Code in the current file (or another one with `path`): symbol, match/endMatch or lines."
+                          }
+                        },
+                        "required": [
+                          "scroll"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Scroll to code without highlighting it."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "say": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "One or two sentences, exactly as the voice pronounces them: plain words, no Markdown or symbols. Spell acronyms with hyphens (\"A-P-I\"), split identifiers into words (\"the Order Service A-P-I\")."
+                          },
+                          "show": {
+                            "description": "The subtitle / transcript text (inline Markdown), with real identifiers. Defaults to `say`.",
+                            "type": "string"
+                          },
+                          "at": {
+                            "description": "Highlight this only while the sentence is spoken (follow-along within the sentence).",
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "description": "Defaults to the file of the last `open`.",
+                                "type": "string"
+                              },
+                              "symbol": {
+                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                "type": "string"
+                              },
+                              "match": {
+                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                "type": "string"
+                              },
+                              "endMatch": {
+                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                "type": "string"
+                              },
+                              "lines": {
+                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                "type": "array",
+                                "items": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                ],
+                                "additionalItems": false,
+                                "minItems": 2,
+                                "maxItems": 2
+                              },
+                              "side": {
+                                "description": "When a diff is open: \"new\" (default, after the change) or \"old\" (before it: for deleted or rewritten code).",
+                                "type": "string",
+                                "enum": [
+                                  "old",
+                                  "new"
+                                ]
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "nodes": {
+                            "description": "Diagram node ids to emphasize while it is spoken.",
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "say"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Speak one or two sentences and add them to the transcript."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "wait": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 10000,
+                            "description": "Milliseconds."
+                          }
+                        },
+                        "required": [
+                          "wait"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Pause playback briefly (pacing)."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "pause": {
+                            "anyOf": [
+                              {
+                                "type": "boolean",
+                                "const": true
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ],
+                            "description": "true, or the Next button label (e.g. \"Show me the tests ›\")."
+                          }
+                        },
+                        "required": [
+                          "pause"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Stop until the learner presses Next."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "markdown": {
+                            "type": "string",
+                            "description": "Text shown in the transcript, not spoken (Markdown)."
+                          }
+                        },
+                        "required": [
+                          "markdown"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "diagram": {
+                            "type": "object",
+                            "properties": {
+                              "mermaid": {
+                                "type": "string",
+                                "description": "Mermaid source. Use short node ids, e.g. \"flowchart LR\n  api[HTTP API] --> svc[OrderService]\"."
+                              },
+                              "caption": {
+                                "description": "Caption (Markdown).",
+                                "type": "string"
+                              },
+                              "links": {
+                                "description": "Node id → code location: clicking the node spotlights that code.",
+                                "type": "object",
+                                "propertyNames": {
+                                  "type": "string"
+                                },
+                                "additionalProperties": {
+                                  "type": "object",
+                                  "properties": {
+                                    "path": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                                    },
+                                    "symbol": {
+                                      "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                      "type": "string"
+                                    },
+                                    "match": {
+                                      "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                      "type": "string"
+                                    },
+                                    "endMatch": {
+                                      "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                      "type": "string"
+                                    },
+                                    "lines": {
+                                      "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                      "type": "array",
+                                      "items": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 9007199254740991
+                                        }
+                                      ],
+                                      "additionalItems": false,
+                                      "minItems": 2,
+                                      "maxItems": 2
+                                    }
+                                  },
+                                  "required": [
+                                    "path"
+                                  ],
+                                  "additionalProperties": false,
+                                  "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
+                                }
+                              }
+                            },
+                            "required": [
+                              "mermaid"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Architecture / flow diagram. Later `say`s can emphasize nodes with `nodes`."
+                          }
+                        },
+                        "required": [
+                          "diagram"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "run": {
+                            "type": "object",
+                            "properties": {
+                              "label": {
+                                "type": "string",
+                                "description": "Button label, e.g. \"Run the router tests\"."
+                              },
+                              "command": {
+                                "type": "string",
+                                "description": "Shell command, run in a terminal only when the learner clicks."
+                              },
+                              "cwd": {
+                                "description": "Working directory relative to the workspace root.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "label",
+                              "command"
+                            ],
+                            "additionalProperties": false,
+                            "description": "A button that runs a shell command (always learner-initiated)."
+                          }
+                        },
+                        "required": [
+                          "run"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "quiz": {
+                            "type": "object",
+                            "properties": {
+                              "question": {
+                                "type": "string",
+                                "description": "The question (Markdown)."
+                              },
+                              "kind": {
+                                "description": "single = one correct option, multiple = select all that apply, free = free-text answer graded by the agent. Default single.",
+                                "type": "string",
+                                "enum": [
+                                  "single",
+                                  "multiple",
+                                  "free"
+                                ]
+                              },
+                              "options": {
+                                "description": "Required for single/multiple.",
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "text": {
+                                      "type": "string",
+                                      "description": "Option text (Markdown)."
+                                    },
+                                    "correct": {
+                                      "type": "boolean"
+                                    },
+                                    "explain": {
+                                      "description": "Explanation shown after answering (Markdown).",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "text"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "answer": {
+                                "description": "Reference answer for free-text questions; given to the grading agent, revealed after grading.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "question"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Quiz: multiple choice is graded locally, free-text by the agent."
+                          }
+                        },
+                        "required": [
+                          "quiz"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Show a quiz and stop until it is answered or skipped."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "exercise": {
+                            "type": "object",
+                            "properties": {
+                              "prompt": {
+                                "type": "string",
+                                "description": "What the learner should implement or change (Markdown)."
+                              },
+                              "files": {
+                                "description": "Workspace-relative files the learner will edit (snapshotted when the step starts, to diff the submission).",
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "hints": {
+                                "description": "Progressive hints revealed one at a time (Markdown).",
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "solution": {
+                                "description": "Reference solution, revealable after a first attempt (Markdown).",
+                                "type": "string"
+                              },
+                              "grading": {
+                                "description": "agent (default): you review the diff. self: the learner marks it done.",
+                                "type": "string",
+                                "enum": [
+                                  "agent",
+                                  "self"
+                                ]
+                              },
+                              "rubric": {
+                                "description": "Hidden grading criteria for you.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "prompt"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Hands-on exercise: the learner edits real code and submits; you review the diff."
+                          }
+                        },
+                        "required": [
+                          "exercise"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Show an exercise and stop."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "decision": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_.-]+$",
+                                "description": "Stable id, used to report the choice."
+                              },
+                              "question": {
+                                "type": "string",
+                                "description": "The decision to make (Markdown)."
+                              },
+                              "options": {
+                                "minItems": 2,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "label": {
+                                      "type": "string"
+                                    },
+                                    "detail": {
+                                      "description": "Trade-offs (Markdown).",
+                                      "type": "string"
+                                    },
+                                    "recommended": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "label"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "allowOther": {
+                                "description": "Let the learner describe another option. Default true.",
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "question",
+                              "options"
+                            ],
+                            "additionalProperties": false,
+                            "description": "A choice for the learner; the answer is sent to the agent."
+                          }
+                        },
+                        "required": [
+                          "decision"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Ask the learner to choose, and stop."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "trace": {
+                            "type": "object",
+                            "properties": {
+                              "title": {
+                                "description": "e.g. \"From the HTTP handler to the database\".",
+                                "type": "string"
+                              },
+                              "hops": {
+                                "minItems": 2,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "at": {
+                                      "type": "object",
+                                      "properties": {
+                                        "path": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                                        },
+                                        "symbol": {
+                                          "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                          "type": "string"
+                                        },
+                                        "match": {
+                                          "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                          "type": "string"
+                                        },
+                                        "endMatch": {
+                                          "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                          "type": "string"
+                                        },
+                                        "lines": {
+                                          "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                          "type": "array",
+                                          "items": [
+                                            {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 9007199254740991
+                                            },
+                                            {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 9007199254740991
+                                            }
+                                          ],
+                                          "additionalItems": false,
+                                          "minItems": 2,
+                                          "maxItems": 2
+                                        }
+                                      },
+                                      "required": [
+                                        "path"
+                                      ],
+                                      "additionalProperties": false,
+                                      "description": "A code location. Provide at least one of symbol, match or lines (otherwise the whole file)."
+                                    },
+                                    "say": {
+                                      "description": "Spoken while this hop is shown (one or two sentences).",
+                                      "type": "string"
+                                    },
+                                    "show": {
+                                      "description": "Subtitle (Markdown). Defaults to `say`.",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "at"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "autoplay": {
+                                "description": "No pause between hops. Default false (Next hop ›).",
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "hops"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Shorthand: per hop, open it spotlighted, say its line, pause."
+                          }
+                        },
+                        "required": [
+                          "trace"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "history": {
+                            "type": "object",
+                            "properties": {
+                              "at": {
+                                "type": "object",
+                                "properties": {
+                                  "path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "File path relative to the workspace root, e.g. \"src/server/router.ts\"."
+                                  },
+                                  "symbol": {
+                                    "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                    "type": "string"
+                                  },
+                                  "match": {
+                                    "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                    "type": "string"
+                                  },
+                                  "endMatch": {
+                                    "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                    "type": "string"
+                                  },
+                                  "lines": {
+                                    "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                    "type": "array",
+                                    "items": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 9007199254740991
+                                      }
+                                    ],
+                                    "additionalItems": false,
+                                    "minItems": 2,
+                                    "maxItems": 2
+                                  }
+                                },
+                                "required": [
+                                  "path"
+                                ],
+                                "additionalProperties": false,
+                                "description": "The snippet, as it is today (call `snippet_history` on it while writing)."
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "revisions": {
+                                "description": "The story, oldest first. Default: every commit that touched the snippet.",
+                                "minItems": 1,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "commit": {
+                                      "description": "A commit that changed the snippet. Omit for the code today (normally the last revision).",
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{7,40}$"
+                                    },
+                                    "say": {
+                                      "description": "Spoken while this revision is shown (one or two sentences).",
+                                      "type": "string"
+                                    },
+                                    "show": {
+                                      "description": "Subtitle (Markdown). Defaults to `say`.",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                }
+                              },
+                              "autoplay": {
+                                "description": "No pause between revisions. Default false (Next revision ›).",
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "at"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Shorthand: per revision, open that commit's diff of the snippet, highlight it, say its line, pause."
+                          }
+                        },
+                        "required": [
+                          "history"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "from",
+                "text"
+              ],
+              "additionalProperties": false,
+              "description": "One message in a step's discussion."
+            }
           },
           "detour": {
-            "description": "Marks this step as part of a detour (an optional side trip) instead of the main path. Normally set by add_detour.",
+            "description": "Marks this step as part of a detour (an optional side trip). Normally set by add_detour.",
             "type": "object",
             "properties": {
               "id": {
@@ -1234,7 +2009,7 @@
         },
         "required": [
           "title",
-          "blocks"
+          "do"
         ],
         "additionalProperties": false,
         "description": "One step of the walkthrough."

@@ -28,8 +28,7 @@ Requirements: the `nautilus_*` tools are available (the Nautilus VS Code extensi
    - `you`: the user writes it and you review. Pick this for 1–2 small steps that teach something about *this* codebase (following an existing pattern, wiring into an existing module), never for boilerplate.
    - `pair`: you write a skeleton with `TODO` comments, they fill in the interesting core.
 4. **Decisions.** Real choices that are the user's to make (approach, where code lives, naming, a trade-off) become `decisions` — options with short trade-offs, your recommendation marked `recommended`. Don't invent decisions for things with an obvious answer.
-5. **Touchpoints.** `touchpoints` highlight the existing code the task will change (`{ at: { path, symbol | match | lines }, note }`). Verify each anchor by reading the file.
-6. **Narration.** 2–4 `narration` lines summarizing the approach (format below). For a change that spans several components, a `diagram` block in `begin_step`/`present_change` (or in the plan's narration step) helps; `explore_calls` shows the real call paths you'll be changing.
+5. **The approach, as a script (`do`).** Walk through the existing code the task will change: for each place, `open` or `highlight` it (`{ "highlight": { "path": "pay.ts", "match": "charge(", "color": "info", "note": "wrapped in step 2" } }`), followed by a one-sentence `say` on what will change there. Verify each anchor by reading the file. For a change that spans several components, start with a `diagram`; `explore_calls` shows the real call paths you'll be changing. Commands and narration rules: below, and in the nautilus-walkthrough skill.
 7. Call **`nautilus_propose_plan`**. It opens the plan in VS Code and links it to this session. **Then stop** — do not write code. The user answers the decisions, may flip authors, and approves (or requests changes).
    - `[Nautilus] … plan_changes_requested` → revise, call `nautilus_propose_plan` again with the full updated plan.
    - `[Nautilus] … APPROVED the plan` → continue with Part B. **If you can't edit files** (a read-only planning agent), tell the user in one line: "Plan approved — switch to the build agent and say *continue the guided task*", and stop. The next agent picks up here.
@@ -40,15 +39,15 @@ When continuing from another agent, call `nautilus_get_state` first: it shows th
 
 For each step, in plan order:
 
-1. **`nautilus_begin_step`** `{ stepId, blocks? }` — takes the step's checkpoint and moves the user there.
-   - For `agent`/`pair` steps: optionally 1–2 narration lines on what you're about to do, and a spotlight on where the code will go.
-   - For `you` steps: this is their brief. Spotlight where the code goes, narrate what to do and why, and add a `markdown` block with hints (the pattern to follow, the function to call) — not the solution. **Do not edit the code.** Wait for their submission.
+1. **`nautilus_begin_step`** `{ stepId, do? }` — takes the step's checkpoint and moves the user there.
+   - For `agent`/`pair` steps: optionally `open` where the code will go and 1–2 `say`s on what you're about to do.
+   - For `you` steps: this is their brief. `open` where the code goes, `say` what to do and why, and add a `markdown` command with hints (the pattern to follow, the function to call) — not the solution. **Do not edit the code.** Wait for their submission.
 2. **Write the code** (`agent`/`pair` only) — this step's files only. Follow the decisions. Keep it compiling; run the cheapest relevant check (type-check, a focused test) if there is one. For `pair`, leave clear `// TODO:` comments where they take over.
-3. **`nautilus_present_change`** `{ stepId, blocks }` — Nautilus diffs the step and highlights it. Your blocks are the walkthrough of the change:
-   - 2–5 narration lines: what changed, why this way, how it connects to the existing code;
-   - a spotlight on the most important part of the new code (anchor with `symbol` or `match`);
-   - optionally one quiz question when the change embodies something worth checking;
-   - for `pair`: what each TODO needs to do.
+3. **`nautilus_present_change`** `{ stepId, do }` — Nautilus diffs the step and highlights it. Your `do` is the walkthrough of the change:
+   - `open` the most important new code (anchor with `symbol` or `match`), then for each key part a `highlight` (color `added`) followed by one or two sentences: what changed, why this way, how it connects to the existing code. while your script highlights nothing, Nautilus highlights the step's whole change instead;
+   - a `pause` before switching files;
+   - optionally one quiz question at the end, when the change embodies something worth checking;
+   - for `pair`: highlight each TODO and say what it needs to do.
 4. **Stop and wait** for the user's response, which arrives as a `[Nautilus]` message:
    - **approved** → the message names the next step: `nautilus_begin_step` for it.
    - **changes requested** (with their comment) → revise this step only, then `nautilus_present_change` again, starting the narration with what you changed.
@@ -56,7 +55,7 @@ For each step, in plan order:
    - **your change submitted** (for `you`/`pair` steps, with the diff) → review it: read the files, run relevant tests if cheap. Then `nautilus_review_step` `{ stepId, approved, feedback }`. If it needs work, point at the problem and nudge; don't rewrite it for them.
    - **decision made** (a decision you added mid-step) → continue accordingly.
    - **a question** → answer with `nautilus_answer_question`, or deviate with `nautilus_add_detour` for anything that needs code shown (it comes back to the step afterwards).
-5. After the last step is approved: run the relevant tests, then **`nautilus_finish_task`** `{ narration, blocks?, prDescription }` — a short spoken summary (what was built, how it fits, anything to watch), optionally one or two quiz questions on the new code, and a PR description (summary, changes, how to test).
+5. After the last step is approved: run the relevant tests, then **`nautilus_finish_task`** `{ do, prDescription }` — a short spoken summary as a script (highlight what was built, say how it fits and anything to watch), optionally one or two quiz questions on the new code, and a PR description (summary, changes, how to test).
 
 ## Rules
 
@@ -68,21 +67,19 @@ For each step, in plan order:
 
 ## Narration (voice + subtitles)
 
-Narration is spoken by a neural voice and subtitled. Write it as `lines`, one sentence each: `{ "say": "…", "show": "…" }`.
+Steps are scripts of commands (`open`, `highlight`, `say`, `pause`, `quiz`, …; see the nautilus-walkthrough skill). Narration is a sequence of short `say`s, **one or two sentences each**, each preceded by the `highlight` of the code it talks about: `{ "say": "…", "show": "…" }`.
 
 - `say` is pronounced exactly as written: plain words, no Markdown or symbols. Spell acronyms as hyphenated capitals (`A-P-I`, `H-T-T-P`, `S-Q-L`; JSON, REST, CRUD, YAML stay words), say identifiers as words ("the Order Service A-P-I", "the use cart hook"), files as spoken ("the checkout T-S file"), numbers and symbols in words ("four hundred", "at least").
 - `show` is the subtitle, with real identifiers in backticks: "The `OrderServiceAPI` validates the cart." Omit it when identical to `say`.
-- Talk like a colleague pairing with them: what and *why*, not a line-by-line read-out. Short sentences.
-- **Never jump without warning.** Open each step's first narration (`begin_step`, or `present_change` when there was none) with a bridge: what the previous step built and how this one connects ("The type exists now; next we use it in the parser"), or, when the focus moves to a different file or module, say so and where it lives ("Now to the wiring, in `registry.rs`"). Name the file when the spotlight lands in a new one.
-- **Point at the code you're talking about**: give a line an `at`, and while it's spoken that spot is highlighted *inside* the spotlight (a second, moving highlight the learner can follow). Use a short `match` copied from the spotlighted code. It is searched inside the spotlight first, so `"return withRetry("` is enough. `lines` and `symbol` also work; `path` defaults to the spotlighted file.
-  ```json
-  { "say": "If the charge fails with a network error, we wait and try again.", "show": "If `charge()` fails with a network error, we wait and try again.", "at": { "match": "catch (e)" } }
-  ```
-  Lines without `at` still highlight identifiers from their `show` text (`` `charge()` ``) when they appear in the spotlighted code, so put identifiers in backticks in `show`.
+- Talk like a colleague pairing with them: what and *why*, not a line-by-line read-out.
+- **Never jump without warning.** Open each step's first `say` (`begin_step`, or `present_change` when there was none) with a bridge: what the previous step built and how this one connects ("The type exists now; next we use it in the parser"), or, when the focus moves to a different file or module, say so and where it lives ("Now to the wiring, in `registry.rs`").
 
 ```json
-{ "type": "narrate", "lines": [
+[
+  { "open": { "path": "pay.ts", "symbol": "capture" } },
+  { "highlight": { "match": "withRetry(", "color": "added" } },
   { "say": "This wraps the charge call in our retry helper.", "show": "This wraps `charge()` in our `withRetry` helper." },
+  { "highlight": { "match": "isNetworkError", "color": "added" } },
   { "say": "Only network errors are retried, so a declined card still fails fast." }
-] }
+]
 ```

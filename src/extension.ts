@@ -728,7 +728,7 @@ class Controller implements vscode.Disposable, McpHost {
     if (!wt || !file || wt.task) {
       return; // guided tasks save the whole file themselves
     }
-    const uri = vscode.Uri.file(file);
+    const uri = toUri(file);
     const raw = JSON.parse(Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8')) as {
       reached?: unknown;
       steps?: { id?: string; discussion?: unknown }[];
@@ -1152,6 +1152,9 @@ class Controller implements vscode.Disposable, McpHost {
         };
       }
       case 'highlight': {
+        if (step.do[e.top] && kindOf(step.do[e.top]) !== 'highlight') {
+          return undefined; // part of a trace/history: its header chip says it all
+        }
         const h = c.highlight;
         return { type: 'highlight', i, color: h.color ?? 'focus', label: `${h.path ? h.path : ''}${anchorLabel(h)}` || 'code', noteHtml: h.note ? ri(h.note) : undefined };
       }

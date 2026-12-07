@@ -16,14 +16,17 @@ The learner is a capable engineer who is new to this codebase, which is large an
 3. **Outline.** One idea per step, ordered from the big picture to the details:
    orientation (what and why) → entry point → core path, in the order execution happens → key data structures → edge cases and error handling → how to extend it → wrap-up. Put a quiz after every 2–4 explanatory steps, and at least one exercise near the end.
    Group the steps into 2–4 named parts. Set the optional `part` field (a short string such as `Decoding`) on every main-path step of the walkthrough, with at least two steps per part; consecutive steps with the same value form one part. Also state the parts in the spoken roadmap and at each part transition (see "Signposting"). Write down, for each step after the first, how it connects to the one before it: **continues** (same concept, new angle or new place), **new topic** (a different module or concept), or **zoom** (in or out). A step you cannot connect in one sentence is in the wrong place: reorder it, or add a short bridging step. Each step's opening narration (see "Signposting") comes from this connection.
-4. **Write the JSON** (format below) to `walkthroughs/<kebab-slug>.walkthrough.json`. The extension finds `**/*.walkthrough.json` and validates it against its schema. Set `commit` to the output of `git rev-parse HEAD` (the code you just read) and `branch` to the current branch (see "Pinned commit"). **Never `git add` or commit a walkthrough**: they are the learner's study material, not part of the codebase.
-5. **Verify every anchor and every transition.** Read the first narrate line of each step after the first: it must bridge from the previous step. Then, for each location, re-open the file and confirm that the `symbol` exists with exactly that (dotted) name, or that the `match` text appears verbatim. Copy `match` strings from the file; never retype them from memory. A broken anchor makes the spotlight fall back to `lines`, or to the whole file.
+4. **Write the JSON** (format below; `"version": 2`) to `walkthroughs/<kebab-slug>.walkthrough.json`. The extension finds `**/*.walkthrough.json` and validates it against its schema. Set `commit` to the output of `git rev-parse HEAD` (the code you just read) and `branch` to the current branch (see "Pinned commit"). **Never `git add` or commit a walkthrough**: they are the learner's study material, not part of the codebase.
+5. **Verify every anchor and every transition.** Read the first `say` of each step after the first: it must bridge from the previous step. Check that no `say` is longer than two sentences. Then, for each location, re-open the file and confirm that the `symbol` exists with exactly that (dotted) name, or that the `match` text appears verbatim. Copy `match` strings from the file; never retype them from memory. A broken anchor makes a highlight fall back to `lines`, or fail (the panel shows the error).
 6. **Deliver.** If the `nautilus` MCP tools are available, call `load_walkthrough` with the path. It validates the file and opens it in the learner's VS Code; fix any errors it reports. Then offer to tutor (below). Without MCP, tell the learner to run **Nautilus: Open Walkthrough…**.
 
 ## Format
 
+A step is a **script**: `do` is a list of commands played in order. Each command is an object with one command key. The code moves with the voice: highlight what you're about to talk about, say one or two sentences about it, highlight the next thing, say the next sentences. Put a `pause` wherever the learner should look before moving on.
+
 ```json
 {
+  "version": 2,
   "title": "How checkout works",
   "description": "By the end you'll know how a cart becomes an order and where to add a new payment method.",
   "commit": "3f9c2a7e5b1d4c8a9e0f6b2d7c1a5e8f4b3d2c1a",
@@ -32,20 +35,33 @@ The learner is a capable engineer who is new to this codebase, which is large an
     {
       "id": "entry",
       "title": "Where checkout starts",
-      "blocks": [
-        { "type": "spotlight", "at": { "path": "src/api/checkout.ts", "symbol": "checkoutHandler" }, "note": "HTTP entry point" },
-        { "type": "narrate", "lines": [
-          { "say": "Everything starts in the checkout handler.", "show": "Everything starts in `checkoutHandler`." },
-          { "say": "Notice it does almost nothing itself: it validates the cart and hands off to the order service.", "show": "Notice it does almost nothing itself: it validates the cart and hands off to `OrderService`." },
-          { "say": "That's the pattern across this A-P-I layer, so handlers stay thin.", "show": "That's the pattern across this API layer, so handlers stay thin." }
-        ] }
+      "part": "The request",
+      "do": [
+        { "open": { "path": "src/api/checkout.ts", "symbol": "checkoutHandler", "note": "HTTP entry point" } },
+        { "say": "Everything starts in the checkout handler.", "show": "Everything starts in `checkoutHandler`." },
+        { "highlight": { "match": "validateCart(" } },
+        { "say": "Notice it does almost nothing itself: it validates the cart first." },
+        { "highlight": { "match": "orders.submit(" } },
+        { "say": "Then it hands off to the order service.", "show": "Then it hands off to `OrderService`." },
+        { "pause": "Why so thin? ›" },
+        { "say": "That's the pattern across this A-P-I layer, so handlers stay thin and testable.", "show": "That's the pattern across this API layer, so handlers stay thin and testable." },
+        { "quiz": { "question": "Where would you add a check that the cart isn't empty?", "options": [
+          { "text": "In `validateCart`", "correct": true, "explain": "Validation lives there; the handler only calls it." },
+          { "text": "In `checkoutHandler`", "explain": "Handlers stay thin in this codebase." }
+        ] } }
       ]
     }
   ]
 }
 ```
 
-Each step has a stable kebab-case `id`, a short `title`, `blocks`, and optionally a `part`: the name of the part (section) it belongs to, shown by the panel. Consecutive main-path steps with the same `part` form one part. An extension version that predates `part` ignores it, so the spoken signposting must work without it. Steps with a `detour` field (`{ id, title, from }`) are optional side trips that branch off the main-path step `from`. Main-path navigation skips them. You can author them directly for tangents worth offering but not forcing; usually `add_detour` creates them. The blocks of a step run together: the spotlight opens, narration plays, and the quiz shows below it.
+Each step has a stable kebab-case `id`, a short `title`, `do`, and optionally a `part`: the name of the part (section) it belongs to. Consecutive main-path steps with the same `part` form one part. Steps with a `detour` field (`{ id, title, from }`) are optional side trips that branch off the main-path step `from`. Main-path navigation skips them. You can author them directly for tangents worth offering but not forcing; usually `add_detour` creates them.
+
+Nautilus manages two more fields; don't write them yourself:
+- `reached` (walkthrough): how far the learner has played. Steps after it are hidden from them; earlier steps stay revealed.
+- `discussion` (step): the learner's questions about the step and your answers.
+
+**How it plays.** The panel shows a transcript that grows as the step plays: each `say` adds its subtitle, and quizzes, markdown, diagrams and buttons appear when reached. Playback runs on by itself (after a reading delay when the voice is off) and stops at every `pause`, `quiz`, `exercise` and `decision`: those split a step into **beats**. **Next** plays the next beat, then goes to the next step; **Back** replays the previous beat. Clicking a sentence or a code chip in the transcript replays from there.
 
 ### Pinned commit
 
@@ -64,44 +80,76 @@ Walkthroughs are never committed. The extension lists `*.walkthrough.json` in `.
 
 Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
 
-### Blocks
+### Commands
 
-| type | fields | use |
+**Scene** (change what the editor shows; instant):
+
+| command | fields | use |
 |---|---|---|
-| `spotlight` | `at` (location or array), `note?`, `dim?` (0.05–1, default 0.3) | Opens the file and dims everything except the focus. The main way to show code. |
-| `highlight` | `targets: [{at, note?}]`, `reveal?`, `dim?` | Marks several places at once (call sites, the files of a layer). Each gets a clickable chip. No dimming unless you set `dim` (e.g. 0.3). |
-| `narrate` | `lines: [{ say, show?, paragraph? }]` (or simple `text`) | Read aloud with synchronized subtitles. The main explanation channel; see "Writing narration" below. |
-| `markdown` | `text` | Shown, not spoken: tables, lists, snippets, links. Links like `[router](src/router.ts#L10-L20)` open the code. |
-| `quiz` | `question`, `kind` (`single`/`multiple`/`free`), `options[{text, correct?, explain?}]`, `answer?` | Single/multiple choice is graded instantly. `free` text is graded by you over MCP against `answer`. |
+| `open` | `path` + anchor (`symbol` / `match` / `endMatch` / `lines`), or `commit` + `path` (the file at that commit), or `diff` + `path?`; `dim?`, `note?` | Opens the file (or diff) and makes it the **current target**: later commands default to it. With an anchor it spotlights that range (rest dimmed to 0.3, or `dim`). `diff`: `"abc123"`, `"A..B"` (compare with a reference commit), `"main...feature"` (PR-style) or `"worktree"`; opens side by side. |
+| `highlight` | anchor (`path?` defaults to the current target), `side?` (`"old"`/`"new"`, in a diff), `color?`, `note?`, `id?`, `dim?` | Lights up code. Without `id` it's the **moving highlight**: the next `highlight` or `open` replaces it. With `id` it stays until `clear`, so several can be on screen at once. `color`: `focus` (default), `added`, `removed`, `warning`, `info`. In a diff, the matching lines on the other side light up too. |
+| `clear` | `true` or an `id` | Removes all highlights (and dimming), or one named highlight. |
+| `scroll` | anchor | Scrolls to code without highlighting it. |
+
+**Timed:**
+
+| command | fields | use |
+|---|---|---|
+| `say` | `say`, `show?`, `at?`, `nodes?` | Speaks **one or two sentences** and adds `show` (default: `say`) to the transcript. `at` highlights something only while this sentence is spoken; `nodes` emphasizes diagram nodes. See "Writing narration". Longer `say`s are flagged when the walkthrough loads. |
+| `wait` | milliseconds | A short beat of silence (rarely needed). |
+
+**Interactive** (each stops playback until the learner continues):
+
+| command | fields | use |
+|---|---|---|
+| `pause` | `true`, or the Next button label (`"Show me the tests ›"`) | Lets the learner look before moving on. |
+| `quiz` | `question`, `kind` (`single`/`multiple`/`free`), `options[{text, correct?, explain?}]`, `answer?` | Choice quizzes are graded instantly. `free` text is graded by you over MCP against `answer`. |
 | `exercise` | `prompt`, `files?`, `hints?[]`, `solution?`, `rubric?`, `grading` (`agent`/`self`) | The learner edits real code and submits. You get the diff and review it. |
-| `command` | `label`, `command`, `cwd?` | A button that runs a shell command in a terminal (tests, a script, a curl). Only runs on click. |
-| `diagram` | `mermaid`, `caption?`, `links?: { nodeId: location }` | Architecture / flow overview (Mermaid). Linked nodes are clickable and spotlight their code. Narration lines with `nodes: ["svc"]` emphasize those nodes while spoken. |
-| `trace` | `title?`, `hops: [{ at, say?, show? }]`, `autoplay?` | Tour through a call chain. The learner steps through it with **Next hop**: each hop is spotlighted and its narration played. `autoplay: true` plays all hops in one go instead (rarely what you want). Build it with `explore_calls`. |
-| `diff` | `range`, `files?`, `focus?`, `open?`, `note?` | Walk through a commit or PR: commits, changed files with hunk previews, opens the VS Code diff editor side by side. `range`: `"abc123"`, `"A..B"` (compare with a reference commit), `"main...feature"` (PR-style), or `"worktree"`. `focus` (one or a list of `{ path, match?/lines?, side?, note? }`): the diff opens scrolled to it, everything else dimmed on both sides. `side: "old"` points at the code *before* the change: use it for deleted or rewritten code. |
-| `history` | `at`, `title?`, `revisions?: [{ commit?, say?, show? }]`, `autoplay?` | The story of a snippet, oldest first: where it came from and why, how it changed, then today. The learner steps through it with **Next revision**: each shows that commit's diff of the snippet. A revision without `commit` is the code today (normally the last one). Build it with `snippet_history`. |
+| `decision` | `id`, `question`, `options[{label, detail?, recommended?}]`, `allowOther?` | A choice for the learner to make (mostly in guided tasks). |
+
+**Panel content** (shown when reached; not spoken):
+
+| command | fields | use |
+|---|---|---|
+| `markdown` | Markdown text | Tables, lists, snippets, links. Links like `[router](src/router.ts#L10-L20)` open the code. |
+| `diagram` | `mermaid`, `caption?`, `links?: { nodeId: location }` | Architecture / flow overview (Mermaid). Linked nodes are clickable. Later `say`s with `nodes: ["svc"]` emphasize those nodes. |
+| `run` | `label`, `command`, `cwd?` | A button that runs a shell command in a terminal (tests, a script). Only runs on click. |
+
+**Shorthands** (expanded into the commands above when the step starts):
+
+| command | fields | expands to |
+|---|---|---|
+| `trace` | `title?`, `hops: [{ at, say?, show? }]`, `autoplay?` | Per hop: `open` it spotlighted with a "2/5" note, `say` its line, `pause` ("Next hop ›"). Build it with `explore_calls`. |
+| `history` | `at`, `title?`, `revisions?: [{ commit?, say?, show? }]`, `autoplay?` | Per revision, oldest first: open that commit's diff of the snippet, highlight it, `say` its line, `pause` ("Next revision ›"). A revision without `commit` is the code today. Build it with `snippet_history`. |
+
+### Writing scripts
+
+- **Highlight, then say.** Split narration into short `say`s, each preceded by the `highlight` of what it talks about. A paragraph of four sentences becomes up to four highlight/say pairs. Use short `match` strings copied from the code: they are searched inside the current target, so `"return withRetry("` is enough.
+- **Pause every 2–4 sentences**, before switching files, and before a reveal ("So what happens when the charge fails? ›"). A label on the pause tells the learner what's next.
+- **Named highlights for comparisons.** `{ "highlight": { "match": "MAX_RETRIES = 3", "id": "cap", "color": "warning" } }` stays lit while a moving highlight walks through the code that uses it. `clear` it when you move on.
+- **One `open` per file or diff.** Opening something else drops the unnamed highlights, so re-`open` (or `highlight` with a `path`) when you change files, and say so out loud.
+- **Interactive commands go at the end of a beat**, after the sentences that set them up. A quiz is usually the last command of its step, or of a dedicated quiz step.
 
 ### Diagrams, traces and diffs
 
-- **Start big-picture walkthroughs with a `diagram`** (5–9 nodes; short ids like `api`, `svc`, `db`), and narrate it with `nodes` on each line so the diagram follows along:
+- **Start big-picture walkthroughs with a `diagram`** (5–9 nodes; short ids like `api`, `svc`, `db`), followed by `say`s with `nodes`, so the diagram follows along:
   ```json
-  { "type": "diagram", "mermaid": "flowchart LR\n  api[HTTP API] --> svc[OrderService]\n  svc --> db[(Orders DB)]",
-    "links": { "api": { "path": "src/api/checkout.ts", "symbol": "checkoutHandler" }, "svc": { "path": "src/orders/service.ts", "symbol": "OrderService" } } },
-  { "type": "narrate", "lines": [
-    { "say": "Requests come in through the H-T-T-P A-P-I.", "show": "Requests come in through the HTTP API.", "nodes": ["api"] },
-    { "say": "The order service owns the checkout logic.", "show": "`OrderService` owns the checkout logic.", "nodes": ["svc"] }
-  ] }
+  { "diagram": { "mermaid": "flowchart LR\n  api[HTTP API] --> svc[OrderService]\n  svc --> db[(Orders DB)]",
+    "links": { "api": { "path": "src/api/checkout.ts", "symbol": "checkoutHandler" }, "svc": { "path": "src/orders/service.ts", "symbol": "OrderService" } } } },
+  { "say": "Requests come in through the H-T-T-P A-P-I.", "show": "Requests come in through the HTTP API.", "nodes": ["api"] },
+  { "say": "The order service owns the checkout logic.", "show": "`OrderService` owns the checkout logic.", "nodes": ["svc"] }
   ```
-- **Use a `trace` to follow one request or call path** across files ("what happens when someone clicks Pay"). Don't guess the chain: call **`explore_calls`** on the entry point (`direction: "outgoing"`), pick the path that matters (3–7 hops), and give each hop a `say` (spoken while it's spotlighted) and optionally a `show`. A step with a trace usually needs no separate narrate block. The learner clicks from hop to hop, so each hop's narration is heard on its own: open every hop after the first with a short link from the previous one ("From there, the call goes into the retry helper, in `retry.ts`"), and name the file whenever the hop moves to a new one.
-- **Use a `diff` to walk through a change**: a teammate's PR (`"main...their-branch"`, with the branch checked out or fetched), a commit, or uncommitted work. Split big changes over several steps with `files` or `focus`, each with narration on *why*. Whenever a change edits or deletes existing code in a meaningful way, give the step a `focus` on it with `"side": "old"`, and say what the old code did and why it went. In a diff step, a narration line's `at` can take `"side": "old"` or `"new"` to point at either side:
+- **Use a `trace` to follow one request or call path** across files ("what happens when someone clicks Pay"). Don't guess the chain: call **`explore_calls`** on the entry point (`direction: "outgoing"`), pick the path that matters (3–7 hops), and give each hop a `say`. The learner clicks from hop to hop, so open every hop after the first with a short link from the previous one ("From there, the call goes into the retry helper, in `retry.ts`"), and name the file whenever the hop moves to a new one. For more than one sentence per hop, write the hops out as `open`/`highlight`/`say`/`pause` instead.
+- **Use a diff to walk through a change**: a teammate's PR (`"main...their-branch"`, with the branch checked out or fetched), a commit, or uncommitted work. `open` the diff for one file at a time, then `highlight` on either side. Whenever a change edits or deletes existing code in a meaningful way, highlight the old code with `"side": "old"` and say what it did and why it went:
   ```json
-  { "type": "diff", "range": "main...HEAD", "focus": { "path": "src/upload.ts", "match": "await sleep(1000)", "side": "old", "note": "the fixed sleep" } },
-  { "type": "narrate", "lines": [
-    { "say": "The old code always waited one second before retrying.", "at": { "match": "sleep(1000)", "side": "old" } },
-    { "say": "Now the wait grows with each attempt.", "show": "Now the wait grows with each attempt: `backoff(attempt)`.", "at": { "match": "backoff(attempt)", "side": "new" } }
-  ] }
+  { "open": { "diff": "main...HEAD", "path": "src/upload.ts" } },
+  { "highlight": { "match": "await sleep(1000)", "side": "old", "color": "removed", "note": "the fixed sleep" } },
+  { "say": "The old code always waited one second before retrying." },
+  { "highlight": { "match": "backoff(attempt)", "side": "new", "color": "added" } },
+  { "say": "Now the wait grows with each attempt.", "show": "Now the wait grows with each attempt: `backoff(attempt)`." }
   ```
-  Use `match` or `lines` in diff focus (symbols can't be looked up in an old version of a file).
-- **Use a `history` when the *why* of some code lives in its past**: a guard whose purpose isn't obvious, a strange constant, code a PR is about to delete. Call **`snippet_history`** on the snippet: it returns every commit that changed those lines, oldest first, with full messages and the snippet's diff. Pick the revisions that tell the story (usually 2–5: the origin, the meaningful changes, today) and skip noise (formatting, renames). Give each a `say`: the first one explains the original purpose, each later one what changed and why (from the commit message and diff; say so when the reason isn't recorded instead of inventing one), and a final revision without `commit` describes the code today. Link each revision to the previous one, as with trace hops ("A year later, an outage showed…").
+  Use `match` or `lines` on the old side (symbols can't be looked up in an old version of a file).
+- **Use a `history` when the *why* of some code lives in its past**: a guard whose purpose isn't obvious, a strange constant, code a PR is about to delete. Call **`snippet_history`** on the snippet: it returns every commit that changed those lines, oldest first, with full messages and the snippet's diff. Pick the revisions that tell the story (usually 2–5: the origin, the meaningful changes, today) and skip noise (formatting, renames). Give each a `say`: the first one explains the original purpose, each later one what changed and why (from the commit message and diff; say so when the reason isn't recorded instead of inventing one), and a final revision without `commit` describes the code today. Link each revision to the previous one ("A year later, an outage showed…").
 
 ### PR walkthroughs
 
@@ -112,19 +160,19 @@ Walk through a PR in the **order of understanding**, not file by file and not in
 3. **Tests**: what the tests say the change must do. They are the spec, and they're easier to read once the abstractions are known.
 4. **Implementation details**: how the abstractions are implemented, the edge cases, and the ripple effects (callers updated, config, migrations).
 
-Use `diff` steps with `focus` for edited and deleted code (with `"side": "old"` for what was removed), ordinary spotlights for code that's entirely new, and a `history` when the PR deletes or rewrites code whose original purpose matters.
+Use diffs (`open` with `diff`, then `highlight`s, with `"side": "old"` for what was removed) for edited and deleted code, plain `open`s for code that's entirely new, and a `history` when the PR deletes or rewrites code whose original purpose matters.
 
 ### Writing good content
 
-- **Narration is the main channel.** Write it like a senior colleague talking at your desk: 2–5 conversational sentences per block. Explain *why*, not just *what*. See "Writing narration" below.
+- **Narration is the main channel.** Write it like a senior colleague talking at your desk, pointing at the screen: short `say`s, each about the code just highlighted. Explain *why*, not just *what*. See "Writing narration" below.
 - **Connect to action.** Say what this means for someone implementing a feature: "If you add a new payment method, this switch is the only place you need to touch."
 - **Quizzes test understanding**, not trivia: "where would you add…", "what happens if…", "why does X go through Y". Give plausible distractors, and give every option an `explain` that teaches something.
 - **Exercises are small and real.** Have the learner change behaviour in a way that confirms their mental model: add a field end to end, add a validation, write a test for an edge case. List the `files` they'll edit, so the diff is scoped to them. Give 2–3 progressive `hints` (direction → location → near-solution). Include a `rubric` (hidden criteria for your review) and a `solution`. Suggest that they work on a scratch branch.
-- Use `highlight` to show breadth ("these 4 handlers all follow the same pattern") and `spotlight` to show depth.
+- Show breadth with named highlights in different files or colors ("these 4 handlers all follow the same pattern"), and depth with one spotlighted `open` and a moving highlight inside it.
 
 ### Signposting (never jump without warning)
 
-The learner cannot see your outline. When the spotlight moves to another file or concept with no warning, they are lost. So **the first narrate block of every step opens with a bridge**, one or two short sentences, before any detail about the code. Pick the case from your outline:
+The learner cannot see your outline. When the spotlight moves to another file or concept with no warning, they are lost. So **the first `say`s of every step are a bridge**, one or two short sentences, before any detail about the code. Pick the case from your outline:
 
 - **Continues** (same concept): recall what was just covered, say how this step extends it, then say where to look.
   "We just saw how the decoder reads a message header. Now let's see how that header decides which handler runs. Look at the highlighted match in `dispatch`."
@@ -139,25 +187,22 @@ Also:
 - **Open with a roadmap, close with a recap**: the first step lists the parts in one or two sentences ("three parts: decoding, book building, publishing"). Each part opens by saying which part it is and closes by saying what it covered and what comes next ("That covers decoding. Next, what happens to the decoded events.").
 - **Quiz and exercise steps** open by saying what they check ("Quick check on the last two steps") and name the step they test.
 - **Detours** open by saying it is a side trip and what it answers, and end by saying where the main path resumes.
-- **Point at lines, don't recite numbers**: give the line an `at` and say "the highlighted lines". Say a line number only when it comes from an anchor you just verified, and only once or twice in a step, because lines drift.
+- **Point at lines, don't recite numbers**: highlight them and say "the highlighted lines". Say a line number only when it comes from an anchor you just verified, and only once or twice in a step, because lines drift.
 - Keep bridges short. They orient; the teaching comes after. A bridge that repeats the previous step's content is a recap, not a bridge: cut it to a clause.
 - Back-references only to steps on the main path, never to a detour the learner may have skipped.
 
 ### Writing narration (voice + subtitles)
 
-Narration is spoken by a neural voice (Kokoro) and subtitled sentence by sentence. The ear and the eye need different text, so write each narrate block as **`lines`**, one sentence per line:
+Each `say` is spoken by a neural voice (Kokoro) and subtitled. The ear and the eye need different text:
 
-- `say`: exactly what the voice pronounces. Plain words only, written so a voice that has never seen code says them right.
-- `show`: the subtitle (and the text in the panel), with real identifiers in backticks. Omit it when it would equal `say`.
-- `paragraph: true` starts a new paragraph in the panel.
+- `say`: exactly what the voice pronounces. Plain words only, written so a voice that has never seen code says them right. **One or two sentences.**
+- `show`: the subtitle (and the transcript text), with real identifiers in backticks. Omit it when it would equal `say`.
 
 ```json
-{ "type": "narrate", "lines": [
-  { "say": "The Order Service A-P-I validates the cart before anything is charged.",
-    "show": "The `OrderServiceAPI` validates the cart before anything is charged." },
-  { "say": "If validation fails, it returns a four hundred, and nothing reaches Stripe.",
-    "show": "If validation fails, it returns a `400`, and nothing reaches Stripe." }
-] }
+{ "say": "The Order Service A-P-I validates the cart before anything is charged.",
+  "show": "The `OrderServiceAPI` validates the cart before anything is charged." },
+{ "say": "If validation fails, it returns a four hundred, and nothing reaches Stripe.",
+  "show": "If validation fails, it returns a `400`, and nothing reaches Stripe." }
 ```
 
 Rules for `say`:
@@ -165,17 +210,13 @@ Rules for `say`:
 - **Identifiers become words**: `OrderServiceAPI` → "the Order Service A-P-I", `useCart` → "the use cart hook", `get_state` → "get state", `OrderService.submit()` → "the submit method on the order service" (better than "Order Service dot submit").
 - **Files and paths**: say the file name only, as spoken: `src/api/checkout.ts` → "the checkout T-S file" or "checkout dot T-S"; `package.json` → "package dot JSON".
 - **Numbers, versions, symbols** in words: `v2` → "version two", `400` → "four hundred" (or "a four-hundred error"), `>=` → "at least", `=>` → "arrow function", `&&` → "and".
-- No Markdown, backticks, URLs, or code in `say`. A code snippet belongs in a `markdown` block, or in `show`, while `say` describes it.
-- Keep sentences short: the first one starts playing while the rest is generated, and each line is one subtitle.
-- **Point at the code you're talking about**: give a line an `at`, and while it's spoken that spot is highlighted *inside* the spotlight (a second, moving highlight the learner can follow). Use a short `match` copied from the spotlighted code. It is searched inside the spotlight first, so `"return withRetry("` is enough. `lines` and `symbol` also work; `path` defaults to the spotlighted file.
+- No Markdown, backticks, URLs, or code in `say`. A code snippet belongs in a `markdown` command, or in `show`, while `say` describes it.
+- **Follow along inside a sentence** with `at`: that spot is highlighted only while the sentence is spoken (e.g. the `catch` inside the highlighted function). Without `at`, identifiers in backticks in `show` are highlighted when they appear in the highlighted code, so put identifiers in backticks in `show`.
   ```json
   { "say": "If the charge fails with a network error, we wait and try again.", "show": "If `charge()` fails with a network error, we wait and try again.", "at": { "match": "catch (e)" } }
   ```
-  Lines without `at` still highlight identifiers from their `show` text (`` `charge()` ``) when they appear in the spotlighted code, so put identifiers in backticks in `show`.
 
 Keep `show` faithful to `say`: same meaning and order, written form. The learner reads one while hearing the other.
-
-The simple form `{ "type": "narrate", "text": "…" }` still works. Identifiers in backticks are converted automatically (with acronyms spelled out), and the subtitles show `text`. But you lose control over pronunciation, so prefer `lines`.
 
 ## Tutoring (the feedback loop)
 
@@ -190,11 +231,14 @@ The walkthrough and your session form a loop: you drive the learner's VS Code wi
 
 How to respond:
 - `exercise_submitted`: read the diff (and the files, if needed), check it against the prompt and rubric, and run relevant tests if that's cheap. Then call `grade_exercise` with specific, encouraging Markdown feedback. If it fails, point at the problem and nudge, without handing over the solution.
-- A free-text answer to grade: call `grade_quiz` against the reference answer. For a wrong multiple-choice answer you may `present` a short clarifying spotlight.
+- A free-text answer to grade: call `grade_quiz` against the reference answer. For a wrong multiple-choice answer you may `present` a short clarifying aside.
 - A learner question. Decide how much it needs:
-  - **A few sentences are enough**: call `answer_question`.
-  - **It needs code shown, or more depth, or the learner asked for a detour** (`wantsDetour`): deviate. Research it, then call `add_detour` with the `questionId`, a short `title`, 1–3 steps (spotlight the relevant code + narration, maybe a quick quiz), and optionally a one-line `answer`. The detour branches off the step where they asked, even if they've moved on, and is *offered* ("Your agent prepared a detour… [Take it]"). When they finish it, Next brings them back to where they were. Pass `navigate: "now"` only if they asked to be shown right away.
-  - `present` is for a quick one-step "look here" that interrupts immediately.
+  - **A few sentences are enough**: call `answer_question`. The answer goes into the step's discussion. Add `do` to show code while answering: it runs right away, and the learner can replay it with ▶ Show. Allowed there: `open`, `highlight`, `clear`, `scroll`, `say`, `wait`, `markdown`.
+    ```json
+    { "questionId": "q3", "answer": "It matches the gateway's retry window.", "do": [ { "highlight": { "match": "250" } }, { "say": "Two hundred fifty milliseconds is the gateway's window." } ] }
+    ```
+  - **It needs code shown, or more depth, or the learner asked for a detour** (`wantsDetour`): deviate. Research it, then call `add_detour` with the `questionId`, a short `title`, 1–3 steps (scripts like any other: open, highlight, say, maybe a quick quiz), and optionally a one-line `answer`. The detour branches off the step where they asked, even if they've moved on, and is *offered* ("Your agent prepared a detour… [Take it]"). When they finish it, Next brings them back to where they were. Pass `navigate: "now"` only if they asked to be shown right away.
+  - `present` (`text?`, `do?`) is an unprompted aside in the current step's discussion: a quick "look here" that runs immediately.
   - `get_state` shows what they have open or selected.
 - `walkthrough_finished`: congratulate briefly, name any weak spots you saw, and offer a follow-up.
 - Your feedback belongs in the tools, because it shows up in the learner's VS Code panel next to the code. Keep chat replies to a line.

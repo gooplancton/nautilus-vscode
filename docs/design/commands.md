@@ -35,8 +35,8 @@ In v2 a step's content is a **sequence of commands executed in order**. The pane
         { "say": "The old code always waited one second before retrying." },
         { "highlight": { "match": "backoff(attempt)", "side": "new" } },
         { "say": "Now the wait grows with each attempt.", "show": "Now the wait grows with each attempt: `backoff(attempt)`." },
-        { "pause": {} },
-        { "open": { "path": "src/backoff.ts", "symbol": "backoff" }, "dim": 0.3 },
+        { "pause": "Let's see backoff ›" },
+        { "open": { "path": "src/backoff.ts", "symbol": "backoff", "dim": 0.3 } },
         { "say": "Here is the backoff itself." },
         { "quiz": { "question": "What happens on the fourth failure?", "options": [ … ] } }
       ],
@@ -49,7 +49,7 @@ In v2 a step's content is a **sequence of commands executed in order**. The pane
 }
 ```
 
-Each command is an object with exactly one **command key** (`open`, `say`, …), plus optional common fields: `id` (to reference it later) and `when` (reserved for later; not in v2.0).
+Each command is an object with exactly one **command key** (`open`, `say`, …). `say` keeps its fields flat (`{ "say": "…", "show": "…" }`); the other commands nest them (`{ "open": { … } }`). `pause` and `clear` take a value (`true`, a label or an id), `wait` a number of milliseconds and `markdown` a string.
 
 ## Commands
 
@@ -65,7 +65,7 @@ Commands fall into three kinds, which matters for playback (see "Execution"):
 |---|---|---|
 | `open` | `path` + anchor (`symbol` / `match` / `endMatch` / `lines`), **or** `commit` + `path` (the file at that commit, read-only), **or** `diff` (a range, as in v1: `"abc123"`, `"A..B"`, `"main...feature"`, `"worktree"`) + `path?`; `dim?` | Opens the file (or diff) in the code column and makes it the **current target** (below). With an anchor, it reveals and spotlights that range: the shorthand for `open` followed by `highlight` with `dim`. With `dim`, the rest of the file is dimmed. Opening something else clears the previous file's highlights unless they have an `id`. |
 | `highlight` | anchor (`path?` defaults to the current target), `side?` (`"old"`/`"new"`, in a diff), `color?`, `note?`, `id?`, `dim?` | Lights up a range. `color` is one of five named theme-aware colors: `focus` (default), `added`, `removed`, `warning`, `info`. Without `id`, a highlight lasts until the next `highlight` or `open` (a moving spotlight). With `id`, it stays until `clear`ed or the step ends, so several can be on screen at once in different colors. `dim` dims everything else in the file. In a diff, the matching lines on the other side are lit too (as with v1 diff focus). |
-| `clear` | `id?` | Removes one named highlight, or all highlights and dimming. |
+| `clear` | `true` or an id | Removes one named highlight, or all highlights and dimming. |
 | `scroll` | anchor | Scrolls to a range without highlighting it. |
 
 **Narration style.** Long narration is split into short `say`s, each preceded by the `highlight` of what it talks about: the code moves with the voice. A paragraph of four sentences becomes four highlight/say pairs.
@@ -77,20 +77,20 @@ Commands fall into three kinds, which matters for playback (see "Execution"):
 | Command | Fields | Effect |
 |---|---|---|
 | `say` | `say`, `show?`, `at?`, `nodes?` | Speaks **one or two sentences** (same rules as v1 narration lines; longer text is flagged when the walkthrough is loaded) and appends its `show` text to the panel. `at` is shorthand for following along *within* the sentence: a temporary highlight while it's spoken, cleared after it. With the voice off, the text appears and playback continues after a reading-time delay (setting; default ~60 ms per character, 1.5 s minimum). |
-| `wait` | `ms` | Waits, for pacing (rarely needed). |
+| `wait` | milliseconds | Waits, for pacing (rarely needed). |
 
 ### Interactive (each also pauses)
 
 | Command | Fields | Effect |
 |---|---|---|
-| `pause` | `label?` | Stops until the learner presses **Next** (the button reads `label`, default "Continue ›"). This is what splits a step into **beats**. |
+| `pause` | `true` or a label | Stops until the learner presses **Next** (the button reads `label`, default "Continue ›"). This is what splits a step into **beats**. |
 | `quiz` | as v1 quiz | Shows the quiz and stops. Answering it or pressing Next/Skip continues. |
 | `exercise` | as v1 exercise | Shows the exercise and stops; it snapshots the files when reached. |
 | `decision` | as v1 decision | Shows the decision and stops. |
 
 ### Panel content (instant, no pause)
 
-`markdown` (`text`), `diagram` (as v1, incl. `links`; later `say` commands can take `nodes`), `run` (the v1 `command` block: a button that runs a shell command, renamed so it doesn't clash with "command").
+`markdown` (a string), `diagram` (as v1, incl. `links`; later `say` commands can take `nodes`), `run` (the v1 `command` block: a button that runs a shell command, renamed so it doesn't clash with "command").
 
 ### Shorthands (expanded when the step starts)
 
@@ -143,13 +143,12 @@ Each step has a **discussion**, separate from `do`: the learner's questions abou
 
 Quiz and exercise progress is keyed today by `stepId/blockIndex`. In v2 it's keyed by **top-level command index** (`stepId/3`), or by `stepId/<id>` when the command has an `id`. Expansion happens inside a top-level command (a trace's hops, a history's revisions), so it never shifts these keys. Interactive commands can't appear inside shorthands, so they're always top-level.
 
-Events (`quiz_answered`, `exercise_submitted`, …) rename `blockIndex` to `command` (the same top-level index). `get_state` reports `position: { step, command, beat, beats }` and `reached`.
+Events (`quiz_answered`, `exercise_submitted`, …) rename `blockIndex` to `command` (the same top-level index). `get_state` reports `reached` and which steps are hidden.
 
 ## MCP and agents
 
 - `upsert_step`, `add_detour`, `begin_step`, `present_change`, `finish_task`: take `do` (commands) instead of `blocks`.
 - `answer_question` takes `do?`; `present` appends an agent entry to the current step's discussion (see "Discussion").
-- `goto_step` gains `command?` (seek inside a step).
 - `snippet_history`, `explore_calls`: unchanged. They produce material for the shorthands.
 - Skills: the walkthrough skill's "Blocks" section becomes "Commands", with a worked example of a step written as a script. The guidance on transitions, signposting, `say`/`show` and PR order carries over unchanged. The main new guidance: put a `pause` wherever the learner should look before moving on (usually every 2–4 sentences, and before switching files), and use `id`s only for highlights that must stay while you talk about something else.
 

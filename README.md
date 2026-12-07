@@ -1,26 +1,46 @@
 # Nautilus: interactive code walkthroughs for VS Code
 
-Nautilus plays **walkthroughs**: JSON lessons that guide you through real code, step by step. Your coding agent writes them (via a bundled `SKILL.md`), and over **MCP** it can also *drive* them live: grade your exercises, answer your questions with a spotlight on the relevant code, and fix confusing steps while you go.
+Nautilus plays **walkthroughs**: JSON lessons that guide you through real code, step by step. Your coding agent writes them (via a bundled `SKILL.md`), and over **MCP** it can also *drive* them live: grade your exercises, answer your questions while highlighting the relevant code, and fix confusing steps while you go.
 
 It's built for onboarding onto large, fast-moving (often AI-generated) codebases, where reading files one by one doesn't scale.
 
-## Building blocks
+## Steps are scripts
 
-| Block | What it does |
+A step is a list of **commands** played in order, so the code moves with the voice: open a file, highlight a function, say a sentence about it, highlight the next part, say the next sentence, pause.
+
+```json
+{ "id": "fixed-sleep", "title": "The fixed sleep goes", "part": "Retries", "do": [
+  { "open": { "diff": "main...HEAD", "path": "src/upload.ts" } },
+  { "highlight": { "match": "await sleep(1000)", "side": "old", "color": "removed" } },
+  { "say": "The old code always waited one second before retrying." },
+  { "highlight": { "match": "backoff(attempt)", "side": "new", "color": "added" } },
+  { "say": "Now the wait grows with each attempt.", "show": "Now the wait grows with each attempt: `backoff(attempt)`." },
+  { "pause": "Let's see backoff ›" },
+  { "open": { "path": "src/backoff.ts", "symbol": "backoff" } },
+  { "say": "Here is the backoff itself." },
+  { "quiz": { "question": "What happens on the fourth failure?", "options": [ … ] } }
+] }
+```
+
+| Command | What it does |
 |---|---|
-| `spotlight` | Opens the file, keeps the focused code bright and **dims everything else**. Optional inline note. |
-| `highlight` | Marks several ranges (across files) with notes, without dimming. Good for "these 4 handlers share a pattern". |
-| `narrate` | **Read aloud** with synchronized subtitles, and a highlight in the code that follows along (`at` per line). Written as `lines: [{ say, show, at? }]`: `say` is what the voice pronounces ("the Order Service A-P-I"), `show` is the subtitle ("the `OrderServiceAPI`"). A simple `text` form also works. |
-| `markdown` | Silent rich text. Links like `[router](src/router.ts#L10-L20)` open code. |
+| `open` | Opens a file, a file at a commit, or a **diff** side by side (`"abc123"`, `"A..B"`, `"main...feature"`, `"worktree"`), and makes it the current target. With an anchor, it **spotlights** that code and dims the rest. |
+| `highlight` | Lights up code in one of five theme-aware colors (`focus`, `added`, `removed`, `warning`, `info`), with an optional inline note. In a diff, on the `old` or `new` side, with the matching lines lit on the other side. Unnamed highlights move; named ones (`id`) stay until `clear`. |
+| `clear`, `scroll` | Remove highlights; scroll without highlighting. |
+| `say` | **One or two sentences read aloud**, added to the transcript as subtitles. `say` is what the voice pronounces ("the Order Service A-P-I"), `show` the subtitle ("the `OrderServiceAPI`"). `at` highlights a spot only while the sentence is spoken; `nodes` emphasizes diagram nodes. |
+| `pause` | Waits for **Next** (with an optional button label). |
 | `quiz` | `single` / `multiple` choice (graded instantly, with per-option explanations) or `free` text (graded by your agent). |
 | `exercise` | You edit real code and submit; the extension diffs your changes against a snapshot and the agent reviews them. Progressive hints, hidden rubric, revealable solution. |
-| `command` | A button that runs a shell command in a terminal (tests, scripts). Only runs on click. |
-| `diagram` | A **Mermaid** diagram (flowchart, sequence, class…) for architecture overviews. Linked nodes are clickable and spotlight their code; narration lines can name `nodes` to emphasize while spoken. |
-| `trace` | A **tour through a call chain, hop by hop**. The step opens on the first hop; **Next hop ›** (also the main Next button and `Ctrl/Cmd+Alt+]`) spotlights the next call and narrates it. **▶ Play all** runs through every hop in one go. Agents build it from real calls via `explore_calls` (the language server's call hierarchy). |
-| `diff` | **Walk through a commit or PR** (`"abc123"`, `"A..B"`, `"main...feature"`, `"worktree"`): commits, changed files with hunk previews, opens the VS Code diff editor. With `focus`, it opens scrolled to a range (on the `"new"` or `"old"` side, for deleted code) with everything else dimmed on both sides; narration `at` can point at either side. |
-| `history` | **The story of a snippet**, oldest first: revision by revision (**Next revision ›**), each shown as that commit's diff of the snippet, dimmed around it, ending with the code today. Agents read the real history with `snippet_history` (`git log -L`) and narrate why each change was made. |
+| `decision` | A choice for you to make (mostly in guided tasks). |
+| `markdown`, `diagram`, `run` | Silent rich text; a **Mermaid** diagram with clickable nodes; a button that runs a shell command. |
+| `trace` | Shorthand: a **tour through a call chain, hop by hop** (**Next hop ›**). Agents build it from real calls via `explore_calls`. |
+| `history` | Shorthand: **the story of a snippet**, oldest first, each revision shown as that commit's diff of the snippet (**Next revision ›**), ending with the code today. Agents read the real history with `snippet_history` (`git log -L`). |
 
-A step is `{ id, title, blocks: [...] }`; the blocks of a step run together. Code locations are `{ path, symbol?, match?, endMatch?, lines? }` and resolve in that order (**symbol** via the language server → literal **match** → **lines**), so walkthroughs survive code moving around. If an anchor drifts, the panel says so.
+**Playback.** The panel shows a **transcript that reveals as it plays**: each sentence appears as it's spoken (highlighted while it is), and quizzes, diagrams and buttons appear when reached. Playback continues by itself (after a reading delay when the voice is off) and stops at pauses and quizzes: those split a step into beats. **Next** plays the next beat, then the next step; **Back** replays the previous beat. Click any sentence or code chip in the transcript to replay from there, or **↺ Replay step**.
+
+**Progress.** The walkthrough file remembers how far you got (`reached`). Steps you haven't reached are hidden; the ones before stay revealed when you go back. Each step also has its own **discussion**: your questions about it and your agent's answers, which can point at code and be replayed with **▶ Show**.
+
+Code locations are `{ path, symbol?, match?, endMatch?, lines? }` and resolve in that order (**symbol** via the language server → literal **match** → **lines**), so walkthroughs survive code moving around. If an anchor drifts, the panel says so.
 
 See [`walkthroughs/nautilus-architecture.walkthrough.json`](walkthroughs/nautilus-architecture.walkthrough.json) for a complete example (a tour of this extension's own code). The JSON Schema is in [`schema/walkthrough.schema.json`](schema/walkthrough.schema.json), and `*.walkthrough.json` files get validation and autocomplete in VS Code.
 
@@ -76,9 +96,9 @@ How it runs:
 
 **Parts.** Long walkthroughs can be grouped into parts (chapters) with `"part": "…"` on their steps. The header then reads *Part 2 of 4 · Book building · Step 3 / 12*: click the part name for an outline of all parts and steps. The first step of each part gets a small banner, and the progress bar gaps between parts.
 
-**Following along in the code.** Inside the spotlight, a second highlight moves with the narration, line by line, so you can see which part of the code is being explained. A narration line can name its spot (`"at": { "match": "return withRetry(" }`, searched inside the spotlight first). Otherwise, identifiers from the subtitle (`` `charge()` ``) are found in the spotlighted code and marked while the line is spoken. Traces do the same within the current hop. Setting: `nautilus.narration.followCode` (`auto` / `authored` / `off`).
+**Following along in the code.** Scripts move the highlight between sentences. Within a sentence, a `say` can name its spot (`"at": { "match": "return withRetry(" }`, searched inside the current highlight first); otherwise, identifiers from the subtitle (`` `charge()` ``) are found in the highlighted code and marked while the sentence is spoken. Setting: `nautilus.narration.followCode` (`auto` / `authored` / `off`).
 
-**Subtitles.** While narration plays, the sentence being spoken is highlighted in the walkthrough panel, and the panel scrolls to keep it in view. Narration that isn't displayed sentence by sentence (lists, code) shows the current sentence in a caption line under the step. The text shown is each line's `show` text, so `OrderServiceAPI` reads as written while the voice says "Order Service A-P-I". Timing is per line. With Kokoro, each audio chunk's real length is read from its WAV header and its lines are spread across it. The OS voices speak one line at a time, so their boundaries are exact. Turn it off with `nautilus.subtitles.enabled`.
+**Subtitles.** The sentence being spoken is highlighted in the transcript, and the panel scrolls to keep it in view. The text shown is each `say`'s `show` text, so `OrderServiceAPI` reads as written while the voice says "Order Service A-P-I".
 
 Settings: `nautilus.tts.kokoro.voice`, `nautilus.tts.kokoro.model` (bf16, or 8/6/4-bit quantized), `nautilus.tts.kokoro.langCode`, `nautilus.tts.rate` (speed), `nautilus.tts.prefetch` (`all` / `next` / `off`). To use a speech server you already run (your own `mlx_audio.server`, or [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) on another machine), set `nautilus.tts.kokoro.serverUrl`. Any OpenAI-compatible `/v1/audio/speech` endpoint works.
 
@@ -186,28 +206,29 @@ Walkthroughs saved without a `commit` are pinned to the current HEAD. An agent t
 | `get_authoring_guide` | JSON Schema + protocol for agents |
 | `list_walkthroughs`, `load_walkthrough`, `get_walkthrough`, `save_walkthrough` | Files (`save_walkthrough` pins the walkthrough to HEAD when it has no `commit`; `repin: true` updates it) |
 | `explore_calls` | Call hierarchy (outgoing/incoming) from the language server, as trace-ready locations |
-| `snippet_history` | Every commit that changed a snippet (`git log -L`), oldest first, with full messages and the snippet's diff, for history blocks |
+| `snippet_history` | Every commit that changed a snippet (`git log -L`), oldest first, with full messages and the snippet's diff, for `history` commands |
 | `get_state` | Current step, progress, open questions, and what you have open/selected in the editor |
 | `goto_step` | Navigate (`index`, `id`, `next`/`prev`/`first`/`last`) |
 | `upsert_step`, `remove_step` | Edit and extend the main path live (same `id` replaces; the learner gets a notice) |
 | `propose_plan`, `begin_step`, `present_change`, `review_step`, `finish_task` | Guided tasks: plan → one reviewed step at a time → wrap-up |
 | `add_detour`, `manage_detour` | Deviate: offer a side trip that answers a question and returns; take / return / keep / drop |
-| `present` | Show ad-hoc blocks right now as a one-step detour (also works with nothing loaded) |
+| `present` | An aside right now, in the current step's discussion: text and commands that run immediately (also works with nothing loaded) |
 | `wait_for_event` | Long-poll for `quiz_answered`, `exercise_submitted`, `user_question`, `step_changed`, `walkthrough_finished`… (HTTP only. In opencode these are pushed instead) |
-| `grade_exercise`, `grade_quiz`, `answer_question` | Respond to the learner |
+| `grade_exercise`, `grade_quiz`, `answer_question` | Respond to the learner (`answer_question` can take `do`: highlight and say while answering) |
 
 Over plain MCP the server can't push, so learner actions are queued for `wait_for_event`. If no agent is connected when you submit, the panel offers a **Copy a prompt** button to paste into your agent.
 
 ## Commands & keys
 
-**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay Narration**, **Toggle Spotlight** (`Ctrl/Cmd+Alt+L`), **Check Out the Walkthrough's Commit** / **Return from the Walkthrough's Commit**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Move Player to the Editor Area** / **Back to the Sidebar**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Diagnose opencode Connection**, **Set opencode Server Password**, **Copy MCP Config**, **Install Agent Skills**, **Restart MCP Server**, **Show Log**.
+**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay This Beat**, **Toggle Spotlight** (`Ctrl/Cmd+Alt+L`), **Check Out the Walkthrough's Commit** / **Return from the Walkthrough's Commit**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Move Player to the Editor Area** / **Back to the Sidebar**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Diagnose opencode Connection**, **Set opencode Server Password**, **Copy MCP Config**, **Install Agent Skills**, **Restart MCP Server**, **Show Log**.
 
 ## Architecture
 
 ```
 src/core/        vscode-free, unit-tested under plain Node
   schema.ts      zod schemas: source of truth for types, JSON Schema, MCP tool inputs
-  session.ts     walkthrough state machine (navigation, editing, quiz/exercise progress, questions)
+  session.ts     walkthrough state machine (navigation, reached, editing, quiz/exercise progress, discussions)
+  player.ts      step interpreter: shorthand expansion, scene fold, beats, playback
   events.ts      learner-event queue + long-poll
   tools.ts       transport-neutral tool definitions (shared by both transports)
   mcpServer.ts   stateless Streamable-HTTP MCP server over the Session
@@ -225,13 +246,14 @@ src/opencode/
                  session linking, synthetic-message delivery, busy/idle tracking
 src/vscode/      editor side effects
   anchors.ts     symbol → match → lines resolution
-  spotlight.ts   dimming / highlight / inline-note decorations
+  stage.ts       renders a scene: opens files and diffs, resolves anchors on either side
+  spotlight.ts   dimming / colored highlight / inline-note decorations
   tts.ts         engine selection + fallback (Kokoro / OS / command)
   kokoroSetup.ts guided mlx-audio install
   exercise.ts    baseline snapshots + submission diffs
   panel.ts       sidebar webview host
   changes.ts     step diffs: checkpoint documents, Open diff, added-line highlights
-src/extension.ts controller: Session changes → spotlight, narration, panel; panel messages → Session
+src/extension.ts controller: Session changes → player → stage, speech, panel; panel messages → player / Session
 media/           webview UI (dependency-free JS + CSS using VS Code theme variables)
 skills/          SKILL.md for agents
 ```
@@ -245,8 +267,6 @@ npm run schema   # regenerate schema/walkthrough.schema.json
 
 ## Ideas for next steps
 
-- `diagram` block (Mermaid) for architecture overviews; `diff` block to walk through a commit or PR.
-- `trace` block: an animated hop through a call chain (go-to-definition tour).
 - Spaced-repetition review: re-ask missed quiz questions days later.
 - Coverage view: which folders have walkthroughs, and which walkthroughs have drifted anchors (CI check).
 - Cloud TTS adapter (OpenAI / ElevenLabs), with caching of generated audio per step.

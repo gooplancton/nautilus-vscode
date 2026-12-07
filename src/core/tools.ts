@@ -41,7 +41,7 @@ export interface McpHost {
   extraState?(): Record<string, unknown>;
   /** Guided-task support; tasks are unavailable without it. */
   task?: TaskHost;
-  /** Line history of a snippet (for writing history blocks), oldest first. */
+  /** Line history of a snippet (for writing history commands), oldest first. */
   snippetHistory?(at: Location): Promise<unknown>;
   /** Call hierarchy from the language server (for building traces). */
   callTree?(at: Location, direction: 'outgoing' | 'incoming', depth: number): Promise<CallNode>;
@@ -266,7 +266,7 @@ export function defineTools(host: McpHost): ToolDef[] {
         "Deviate from the walkthrough to elaborate something: insert a detour (one or more steps) that branches off a main-path step, typically to answer a learner's question that needs more than a sentence or two, or code shown. It is inserted after the step where the question was asked (even if the learner has moved on) and OFFERED to the learner (\"Your agent prepared a detour… [Take it]\"), who returns to where they were when it ends. Use navigate: \"now\" only if they asked to be shown right away. Agent-made detours are temporary unless keep: true (or the learner keeps them), in which case save_walkthrough stores them as optional side trips for future learners.",
       input: {
         title: z.string().describe('Short title of the detour, e.g. "Why the cart is validated twice".'),
-        steps: z.array(StepSchema).min(1).describe('The detour\'s steps (spotlight + narration, a quiz to check understanding…). Usually 1-3.'),
+        steps: z.array(StepSchema).min(1).describe('The detour\'s steps (scripts: open, highlight, say, maybe a quiz to check understanding). Usually 1-3.'),
         questionId: z.string().optional().describe('The learner question this answers (from a user_question event). Links the detour to it in the panel.'),
         answer: z.string().optional().describe('Optional one- or two-sentence answer shown under the question, next to the offer.'),
         afterStep: z.string().optional().describe('Main-path step id to branch from. Default: where the question was asked, else the current step.'),
@@ -343,7 +343,7 @@ export function defineTools(host: McpHost): ToolDef[] {
     {
       name: 'begin_step',
       description:
-        "Guided task: start the next step. Takes a checkpoint (so the step's diff and revert are exact) and moves the learner to it. Optionally add blocks: a spotlight on where the code will go, short narration (lines), a decision. For agent/pair steps, then write the code and call present_change. For learner-written steps (author: you), do NOT write the code: give hints/spotlights here and wait for their submission.",
+        "Guided task: start the next step. Takes a checkpoint (so the step's diff and revert are exact) and moves the learner to it. Optionally add `do`: open where the code will go, a few says, a decision. For agent/pair steps, then write the code and call present_change. For learner-written steps (author: you), do NOT write the code: give hints/spotlights here and wait for their submission.",
       input: {
         stepId: z.string(),
         do: z.array(CommandSchema).optional().describe("Played on the step after its summary (replaces the step's earlier commands)."),
@@ -365,7 +365,7 @@ export function defineTools(host: McpHost): ToolDef[] {
     {
       name: 'present_change',
       description:
-        "Guided task: show the step's change to the learner. Nautilus computes the diff since begin_step and highlights it in the editor. Pass blocks explaining it: narration lines (say/show) on what changed and why, optionally a spotlight on the key part and a quick quiz. For pair steps, explain the TODOs the learner must complete. Then STOP and wait for change_approved / changes_requested / step_reverted (or your_change_submitted for pair steps).",
+        "Guided task: show the step's change to the learner. Nautilus computes the diff since begin_step and highlights it in the editor. Pass `do` explaining it: highlight each key part of the new code (color added; side old for removed code in a diff), each followed by a one- or two-sentence say on what changed and why; optionally a quick quiz at the end. For pair steps, explain the TODOs the learner must complete. Then STOP and wait for change_approved / changes_requested / step_reverted (or your_change_submitted for pair steps).",
       input: {
         stepId: z.string(),
         do: z.array(CommandSchema).optional().describe("The explanation as a script (replaces the step's earlier commands)."),
@@ -410,7 +410,7 @@ export function defineTools(host: McpHost): ToolDef[] {
     {
       name: 'finish_task',
       description:
-        'Guided task: all steps are done. Adds a wrap-up step with the whole change since the plan was approved, your short narrated summary (what was built, how it fits, what to watch), optionally a 1-2 question quiz on the new code, and a PR description the learner can copy.',
+        'Guided task: all steps are done. Adds a wrap-up step with the whole change since the plan was approved, your short spoken summary as `do` (what was built, how it fits, what to watch), optionally a 1-2 question quiz on the new code, and a PR description the learner can copy.',
       input: {
         do: z.array(CommandSchema).optional().describe('The wrap-up script: highlights + says summarizing the work, e.g. a quiz on the new code, a run button for the tests.'),
         prDescription: z.string().describe('PR description in Markdown: summary, changes, how to test.'),
