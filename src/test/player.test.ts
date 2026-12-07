@@ -53,18 +53,21 @@ test('lint: long says and highlights before any open', () => {
   assert.match(lints[1], /command 2: a say has 3 sentences/);
 });
 
-test('scene fold: open spotlights its anchor, unnamed highlights move, named ones stay', () => {
+test('scene fold: open sets the area, unnamed highlights move inside it, named ones stay', () => {
   let s = applyScene(emptyScene(), { open: { path: 'a.ts', symbol: 'f' } });
   assert.equal(s.dim, 0.3);
-  assert.deepEqual(s.highlights.map((h) => h.anchor.symbol), ['f']);
+  assert.equal(s.area?.anchor.symbol, 'f');
+  assert.deepEqual(s.highlights, []);
   s = applyScene(s, { highlight: { match: 'x' } });
-  assert.deepEqual(s.highlights.map((h) => h.anchor.match), ['x'], 'the moving highlight replaces the open spotlight');
+  assert.deepEqual(s.highlights.map((h) => h.anchor.match), ['x']);
+  assert.equal(s.area?.anchor.symbol, 'f', 'the area stays while highlights move');
   assert.equal(s.highlights[0].target.path, 'a.ts');
   s = applyScene(s, { highlight: { match: 'keep', id: 'k', color: 'removed' } });
   s = applyScene(s, { highlight: { match: 'y' } });
   assert.deepEqual(s.highlights.map((h) => h.anchor.match), ['keep', 'y']);
   s = applyScene(s, { open: { diff: 'main...HEAD', path: 'b.ts' } });
   assert.deepEqual(s.highlights.map((h) => h.id), ['k'], 'open keeps only named highlights');
+  assert.equal(s.area, undefined, 'no anchor, no area');
   assert.equal(s.dim, undefined, 'no anchor, no dimming');
   assert.equal(s.target?.diff, 'main...HEAD');
   s = applyScene(s, { highlight: { lines: [3, 4], side: 'old' } });
@@ -72,8 +75,16 @@ test('scene fold: open spotlights its anchor, unnamed highlights move, named one
   assert.equal(s.reveal?.side, 'old');
   s = applyScene(s, { clear: 'k' });
   assert.equal(s.highlights.length, 1);
+  s = applyScene(s, { spotlight: { lines: [10, 30], side: 'new' } });
+  assert.deepEqual(s.area?.anchor.lines, [10, 30]);
+  assert.equal(s.dim, 0.3);
+  assert.deepEqual(s.highlights, [], 'a new area drops the moving highlight');
+  assert.equal(s.target?.diff, 'main...HEAD', 'spotlight keeps the target');
+  s = applyScene(s, { highlight: { match: 'z' } });
   s = applyScene(s, { clear: true });
   assert.deepEqual(s.highlights, []);
+  assert.equal(s.area, undefined);
+  assert.equal(s.dim, undefined);
 });
 
 test('player: beats, Next, Back, revealed, end of step', async () => {
@@ -154,7 +165,7 @@ test('player: entering a fully seen step lands at its end; a partly seen one res
   await p.enter({ autoplay: false });
   assert.deepEqual(f.said, []);
   assert.equal(p.position, 1);
-  assert.equal(f.scenes.at(-1)?.highlights[0].anchor.symbol, 'f');
+  assert.equal(f.scenes.at(-1)?.area?.anchor.symbol, 'f');
 });
 
 test('expand: trace hops become open/say/pause', async () => {
@@ -180,9 +191,9 @@ test('expand: history revisions become diff + highlight + say', async () => {
     commitInfo: async () => ({ subject: 'unrelated', author: 'Bo', when: 'now' }),
   };
   const auto = await expandCommands([{ say: 'intro' }, { history: { at: { path: 'a.ts', symbol: 'f' } } }], src);
-  assert.deepEqual(auto.map((e) => e.kind), ['say', 'open', 'highlight', 'say', 'pause', 'open', 'highlight', 'say']);
+  assert.deepEqual(auto.map((e) => e.kind), ['say', 'open', 'spotlight', 'say', 'pause', 'open', 'spotlight', 'say']);
   assert.deepEqual(auto[1].cmd, { open: { diff: SHA('a'), path: 'a.ts' } });
-  assert.deepEqual(auto[2].cmd, { highlight: { lines: [4, 8], side: 'new', dim: 0.3, note: '1/2 · aaaaaaa' } });
+  assert.deepEqual(auto[2].cmd, { spotlight: { lines: [4, 8], side: 'new', note: '1/2 · aaaaaaa' } });
   assert.deepEqual(auto[3].cmd, { say: 'add retry. Ana, 1 year ago.', show: '`aaaaaaa` add retry' });
   assert.equal(auto[1].top, 1);
   const authored = await expandCommands(

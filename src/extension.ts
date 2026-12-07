@@ -566,7 +566,7 @@ class Controller implements vscode.Disposable, McpHost {
       scene: async (scene) => {
         await this.stage.render(scene);
         const step = this.session.currentStep;
-        if (step && !scene.highlights.length && ['awaiting_review', 'your_turn', 'agent_reviewing'].includes(step.task?.status ?? '')) {
+        if (step && !scene.highlights.length && !scene.area && ['awaiting_review', 'your_turn', 'agent_reviewing'].includes(step.task?.status ?? '')) {
           await this.showTaskChange(step);
         }
       },
@@ -1033,7 +1033,7 @@ class Controller implements vscode.Disposable, McpHost {
       parts: partsModel,
       pin: this.pin && (this.pin.state === 'match' || !this.pinDismissed.has(this.pin.commit)) ? this.pin : undefined,
       spotlightOff: this.spotlightOff,
-      hasSpotlight: this.spotlight.hasFocus || !!this.stage.lit.length,
+      hasSpotlight: this.spotlight.hasFocus || !!this.stage.lit.length || !!this.stage.area,
       steps: wt.steps.map((st, i) => ({
         partStart: partsModel?.boundaries.includes(i),
         index: i,
@@ -1151,12 +1151,14 @@ class Controller implements vscode.Disposable, McpHost {
           meta: e.meta && { ...e.meta },
         };
       }
-      case 'highlight': {
-        if (step.do[e.top] && kindOf(step.do[e.top]) !== 'highlight') {
+      case 'highlight':
+      case 'spotlight': {
+        if (step.do[e.top] && kindOf(step.do[e.top]) !== e.kind) {
           return undefined; // part of a trace/history: its header chip says it all
         }
-        const h = c.highlight;
-        return { type: 'highlight', i, color: h.color ?? 'focus', label: `${h.path ? h.path : ''}${anchorLabel(h)}` || 'code', noteHtml: h.note ? ri(h.note) : undefined };
+        const h = c[e.kind];
+        const color = e.kind === 'spotlight' ? 'area' : (h.color ?? 'focus');
+        return { type: 'highlight', i, color, label: `${h.path ? h.path : ''}${anchorLabel(h)}` || 'code', noteHtml: h.note ? ri(h.note) : undefined };
       }
       case 'say':
         return { type: 'say', i, html: ri(c.show ?? c.say) };

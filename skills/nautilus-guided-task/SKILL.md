@@ -8,14 +8,16 @@ description: Implement a small coding task as a guided walkthrough in the user's
 The user wants to **understand every change before it lands**. Instead of writing the whole task and handing over a diff, you build it as a walkthrough in their VS Code:
 
 ```
-plan (approve) ─▶ step 1 (you write, they review) ─▶ step 2 (they write, you review) ─▶ … ─▶ wrap-up
+plan (agreed in chat) ─▶ step 1 (you write, they review) ─▶ step 2 (they write, you review) ─▶ … ─▶ wrap-up
 ```
 
 Each step is small, explained (spoken narration with subtitles), shown as a diff highlighted in the editor, and approved or revised before the next one starts. Nautilus keeps git checkpoints per step, so every step can be reviewed on its own and reverted.
 
 Requirements: the `nautilus_*` tools are available (the Nautilus VS Code extension is running and connected to opencode), and the workspace is a git repository. If the tools are missing, tell the user and stop.
 
-## Part A — the plan (any agent, including read-only planners)
+## Part A — agree on the plan in chat, then create the task
+
+The plan is decided **in this conversation, before anything is written to VS Code**. The task walkthrough is created only from the plan the user chose.
 
 1. **Start from the existing plan.** If a plan was already made (for example, by a planning skill in this conversation), translate it — don't re-plan from scratch. Otherwise, explore the code and plan it yourself.
 2. **Shape it into 3–8 small steps**, in build order. Each step:
@@ -23,15 +25,17 @@ Requirements: the `nautilus_*` tools are available (the Nautilus VS Code extensi
    - is reviewable in a minute or two — if a step's diff would be long, split it;
    - has a stable kebab-case `id`, a short `title`, a 1–3 sentence `summary` (what and why), and the `files` it will touch.
    If the task needs more than ~8 steps, say so and suggest splitting the task.
-3. **Choose who writes each step** (`author`); the user can change these before approving:
+3. **Choose who writes each step** (`author`):
    - `agent` (default): you write it, they review it.
-   - `you`: the user writes it and you review. Pick this for 1–2 small steps that teach something about *this* codebase (following an existing pattern, wiring into an existing module), never for boilerplate.
+   - `you`: the user writes it and you review. Suggest this for 1–2 small steps that teach something about *this* codebase (following an existing pattern, wiring into an existing module), never for boilerplate.
    - `pair`: you write a skeleton with `TODO` comments, they fill in the interesting core.
-4. **Decisions.** Real choices that are the user's to make (approach, where code lives, naming, a trade-off) become `decisions` — options with short trade-offs, your recommendation marked `recommended`. Don't invent decisions for things with an obvious answer.
-5. **The approach, as a script (`do`).** Walk through the existing code the task will change: for each place, `open` or `highlight` it (`{ "highlight": { "path": "pay.ts", "match": "charge(", "color": "info", "note": "wrapped in step 2" } }`), followed by a one-sentence `say` on what will change there. Verify each anchor by reading the file. For a change that spans several components, start with a `diagram`; `explore_calls` shows the real call paths you'll be changing. Commands and narration rules: below, and in the nautilus-walkthrough skill.
-7. Call **`nautilus_propose_plan`**. It opens the plan in VS Code and links it to this session. **Then stop** — do not write code. The user answers the decisions, may flip authors, and approves (or requests changes).
-   - `[Nautilus] … plan_changes_requested` → revise, call `nautilus_propose_plan` again with the full updated plan.
-   - `[Nautilus] … APPROVED the plan` → continue with Part B. **If you can't edit files** (a read-only planning agent), tell the user in one line: "Plan approved — switch to the build agent and say *continue the guided task*", and stop. The next agent picks up here.
+4. **Present the plan in chat and settle it with the user.** Show the steps compactly (id, title, author, one-line summary, files), and ask about the real choices that are theirs to make (approach, where code lives, naming, a trade-off): give the options with short trade-offs and your recommendation. Don't invent choices that have an obvious answer. Iterate until they agree: change steps, authors and choices as they ask. **Don't call any `nautilus_*` task tool until they say the plan is good.**
+5. **The approach, as a script (`do`).** Walk through the existing code the task will change: for each place, `open` it (the function or block as the area) and `highlight` the lines that will change (`{ "highlight": { "match": "const res = await charge(", "endMatch": "return res", "color": "info", "note": "wrapped in step 2" } }`), followed by a one-sentence `say` on what will change there. Verify each anchor by reading the file. For a change that spans several components, start with a `diagram`; `explore_calls` shows the real call paths you'll be changing. Commands and narration rules: below, and in the nautilus-walkthrough skill.
+6. Call **`nautilus_propose_plan`** with the agreed plan, `agreed: true`, and the choices made as `decided: [{ question, choice }]`. It creates the task walkthrough in VS Code, links it to this session, takes the baseline checkpoint, and the task starts right away: continue with Part B (`begin_step` for the first step).
+   - **If you can't edit files** (a read-only planning agent), still create the task, then tell the user in one line: "Task created — switch to the build agent and say *continue the guided task*", and stop. The next agent picks up here.
+   - If the plan has to change later, agree on the change in chat, then call `nautilus_propose_plan` again with the full updated plan and `agreed: true` (started and done steps are kept).
+
+Without `agreed`, `nautilus_propose_plan` shows the plan in VS Code for approval instead (with `decisions` as clickable options); use that only if the user asks to review the plan there. Then stop until `[Nautilus] … APPROVED the plan` (or `plan_changes_requested`) arrives.
 
 ## Part B — building, one step at a time (needs an agent that can edit files)
 

@@ -24,8 +24,9 @@ A step is a list of **commands** played in order, so the code moves with the voi
 
 | Command | What it does |
 |---|---|
-| `open` | Opens a file, a file at a commit, or a **diff** side by side (`"abc123"`, `"A..B"`, `"main...feature"`, `"worktree"`), and makes it the current target. With an anchor, it **spotlights** that code and dims the rest. |
-| `highlight` | Lights up code in one of five theme-aware colors (`focus`, `added`, `removed`, `warning`, `info`), with an optional inline note. In a diff, on the `old` or `new` side, with the matching lines lit on the other side. Unnamed highlights move; named ones (`id`) stay until `clear`. |
+| `open` | Opens a file, a file at a commit, or a **diff** side by side (`"abc123"`, `"A..B"`, `"main...feature"`, `"worktree"`), and makes it the current target. With an anchor, that code becomes the **area**: it stays bright, the rest is dimmed. |
+| `spotlight` | Moves the area within the current file or diff (the next function, the other side). |
+| `highlight` | Lights up lines inside the area in one of five theme-aware colors (`focus`, `added`, `removed`, `warning`, `info`), with an optional inline note. In a diff, on the `old` or `new` side, with the matching lines lit on the other side. The unnamed highlight moves with the narration while the area stays; named ones (`id`) stay until `clear`. |
 | `clear`, `scroll` | Remove highlights; scroll without highlighting. |
 | `say` | **One or two sentences read aloud**, added to the transcript as subtitles. `say` is what the voice pronounces ("the Order Service A-P-I"), `show` the subtitle ("the `OrderServiceAPI`"). `at` highlights a spot only while the sentence is spoken; `nodes` emphasizes diagram nodes. |
 | `pause` | Waits for **Next** (with an optional button label). |
@@ -138,18 +139,14 @@ Settings: `nautilus.opencode.enabled`, `nautilus.opencode.url` (empty = auto-dis
 For small tasks, the same machinery works in the other direction: instead of learning code that exists, you **build new code step by step and understand every change before it lands**.
 
 ```
-Plan ──approve──▶ step 1 ──▶ step 2 ──▶ … ──▶ Wrap-up
-       (decisions,    each step: written by the agent (you review),
-        authors)      by you (the agent reviews), or both (pair)
+Plan (in chat) ──▶ step 1 ──▶ step 2 ──▶ … ──▶ Wrap-up
+                   each step: written by the agent (you review),
+                   by you (the agent reviews), or both (pair)
 ```
 
-1. **Plan.** Your planning agent in opencode turns its plan into a task with `nautilus_propose_plan`, following the **`nautilus-guided-task`** skill. The panel shows:
-   - the brief and acceptance criteria;
-   - the places that will change, highlighted in the editor;
-   - **decisions** for you to make (options with trade-offs, the agent's recommendation marked);
-   - the step list, with **who writes each step**. Click a step's chip to flip it between 🤖 agent writes, ✍ you write, and 🤝 pair.
+1. **Plan, in chat.** Your agent in opencode works out the plan with you in the conversation, following the **`nautilus-guided-task`** skill: the steps, who writes each one (🤖 agent, ✍ you, 🤝 pair), and the choices that are yours to make. Once you agree, it creates the task with `nautilus_propose_plan` (`agreed: true`). The panel's plan step then shows the brief, acceptance criteria, the choices made, the places that will change (highlighted in the editor) and the step list, and the build starts right away.
 
-   **Approve plan & start**, or **Request changes** with a comment.
+   (Without `agreed`, the plan is shown in the panel for approval instead, with clickable decisions and author chips: **Approve plan & start**, or **Request changes**.)
 2. **Build, one step at a time.** The agent calls `begin_step`, which takes a git checkpoint and brings you to the step. Then:
    - **Agent steps:** the agent writes the code and calls `present_change`. The step shows the change (the new lines highlighted in the editor, the changed files with **Open diff**) plus narration of what changed and why. You **Approve ✓**, **Request changes** (your comment goes to the agent, which revises the same step), or **Revert step** (its files go back to how they were before it, after a confirmation listing them).
    - **Your steps:** the agent spotlights where the code goes and gives hints. You write it ("your changes so far" updates on save) and **Submit for review**. The agent reviews it in the step's comment thread and approves or sends it back.

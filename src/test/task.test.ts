@@ -226,3 +226,19 @@ test('a decision outside the plan is sent to the agent right away', async () => 
   const [ev] = await events();
   assert.ok(ev.type === 'decision_made' && ev.choice === 'retrying');
 });
+
+test('a plan agreed in chat starts building right away, with the choices recorded', async () => {
+  const { session: s, call, events } = setup();
+  await assert.rejects(call('propose_plan', { ...PLAN, agreed: true }), /settle them in chat/);
+  const { decisions: _open, ...plan } = PLAN;
+  const r = await call('propose_plan', { ...plan, agreed: true, decided: [{ question: 'Backoff?', choice: 'Exponential, capped at 2s' }] });
+  assert.equal(r.approved, true);
+  assert.match(r.next, /begin_step for "retry-policy"/);
+  assert.equal(s.walkthrough!.task!.phase, 'building');
+  assert.ok(s.walkthrough!.task!.baseline, 'baseline checkpoint taken');
+  assert.equal(s.task.decision('decided-1')?.choice, 'Exponential, capped at 2s');
+  assert.match(JSON.stringify(s.currentStep!.do[0]), /Decided.*Backoff\? \*\*Exponential, capped at 2s/);
+  assert.deepEqual(await events(), [], 'no approval round-trip');
+  const b = await call('begin_step', { stepId: 'retry-policy' });
+  assert.equal(b.status, 'agent_working');
+});

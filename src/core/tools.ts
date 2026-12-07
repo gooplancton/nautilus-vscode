@@ -302,7 +302,7 @@ export function defineTools(host: McpHost): ToolDef[] {
     {
       name: 'propose_plan',
       description:
-        'Guided task (writing new code step by step with the learner): show the implementation plan in VS Code for approval. Creates the task walkthrough (or revises the plan of the current one; started/done steps are kept) and links it to your session. After calling this, STOP: do not write code until a plan_approved message arrives (decisions and step authors may have changed).',
+        'Guided task (writing new code step by step with the learner): create the task walkthrough from the plan (or revise the plan of the current one; started/done steps are kept) and link it to your session. Normally the plan is settled with the learner in chat FIRST: pass agreed: true and the choices made as `decided`, and the task starts right away (call begin_step next). Without agreed, the plan is shown in VS Code for approval: STOP until a plan_approved message arrives (decisions and step authors may have changed).',
       input: {
         title: z.string().describe('Task title, e.g. "Add retry to payment capture".'),
         brief: z.string().describe('The task as given, and the approach in a few sentences (Markdown).'),
@@ -327,16 +327,27 @@ export function defineTools(host: McpHost): ToolDef[] {
           .array(CommandSchema)
           .optional()
           .describe('Present the approach as a short script: open/highlight each place that will change (named highlights, color "info"), each followed by a one-sentence say.'),
+        agreed: z.boolean().optional().describe('The learner agreed to this plan in chat: skip the approval in VS Code and start building.'),
+        decided: z
+          .array(z.object({ question: z.string(), choice: z.string() }))
+          .optional()
+          .describe('With agreed: the choices made in chat (approach, naming…), recorded on the plan step.'),
       },
       claims: true,
       run: async (args) => {
         requireTaskHost(host);
-        const r = s.task.proposePlan(args);
+        const baseline = args.agreed && !s.walkthrough?.task?.baseline ? await host.task!.checkpoint('baseline') : s.walkthrough?.task?.baseline;
+        const r = s.task.proposePlan(args, baseline);
         const file = await host.task!.saveTask();
+        const first = s.task.buildSteps().find((st) => st.task!.status === 'planned');
         return {
           ...r,
           file,
-          next: 'Wait for the learner: a plan_approved or plan_changes_requested message will arrive. Do not write code yet.',
+          next: r.approved
+            ? first
+              ? `The plan is in the learner's VS Code. Call begin_step for "${first.id}".`
+              : 'All steps done: call finish_task.'
+            : 'Wait for the learner: a plan_approved or plan_changes_requested message will arrive. Do not write code yet.',
         };
       },
     },

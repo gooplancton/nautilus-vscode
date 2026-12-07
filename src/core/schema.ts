@@ -92,6 +92,12 @@ export const HighlightSchema = AnchorSchema.extend({
   dim: z.number().min(0.05).max(1).optional().describe('Also dim the rest of the file to this opacity.'),
 }).describe('Light up code in the current target.');
 
+export const SpotlightSchema = AnchorSchema.extend({
+  side,
+  note: z.string().optional().describe('Inline annotation at the end of the first line.'),
+  dim: z.number().min(0.05).max(1).optional().describe('Opacity of the rest of the file (default 0.3).'),
+}).describe('The area under discussion: kept bright, the rest dimmed, while highlights move inside it.');
+
 export const FocusSchema = AnchorSchema.extend({ side }).describe('Code highlighted only while this sentence is spoken.');
 export type Focus = z.infer<typeof FocusSchema>;
 
@@ -217,6 +223,10 @@ const SayFields = {
 export const COMMAND_SCHEMAS = {
   open: z.object({ open: OpenSchema }).strict().describe('Open a file, a file at a commit, or a diff.'),
   highlight: z.object({ highlight: HighlightSchema }).strict().describe('Light up code in the current target.'),
+  spotlight: z
+    .object({ spotlight: SpotlightSchema })
+    .strict()
+    .describe('Change the area under discussion (kept bright, the rest dimmed) without reopening; drops the moving highlight.'),
   clear: z
     .object({ clear: z.union([z.literal(true), z.string()]).describe('true: every highlight and the dimming; a string: the highlight with that id.') })
     .strict()
@@ -243,13 +253,14 @@ export const COMMAND_KINDS = Object.keys(COMMAND_SCHEMAS) as CommandKind[];
 /** Commands that wait for the learner (and so end a beat). */
 export const INTERACTIVE: ReadonlySet<CommandKind> = new Set(['pause', 'quiz', 'exercise', 'decision']);
 /** Commands allowed in a discussion entry. */
-export const DISCUSSION_KINDS: ReadonlySet<CommandKind> = new Set(['open', 'highlight', 'clear', 'scroll', 'say', 'wait', 'markdown']);
+export const DISCUSSION_KINDS: ReadonlySet<CommandKind> = new Set(['open', 'spotlight', 'highlight', 'clear', 'scroll', 'say', 'wait', 'markdown']);
 
 export const CommandSchema = z.union(Object.values(COMMAND_SCHEMAS) as unknown as [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]);
 
 type Cmd<K extends CommandKind> = z.infer<(typeof COMMAND_SCHEMAS)[K]>;
 export type OpenCommand = Cmd<'open'>;
 export type HighlightCommand = Cmd<'highlight'>;
+export type SpotlightCommand = Cmd<'spotlight'>;
 export type SayCommand = Cmd<'say'>;
 export type QuizCommand = Cmd<'quiz'>;
 export type ExerciseCommand = Cmd<'exercise'>;

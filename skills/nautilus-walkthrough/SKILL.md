@@ -22,7 +22,12 @@ The learner is a capable engineer who is new to this codebase, which is large an
 
 ## Format
 
-A step is a **script**: `do` is a list of commands played in order. Each command is an object with one command key. The code moves with the voice: highlight what you're about to talk about, say one or two sentences about it, highlight the next thing, say the next sentences. Put a `pause` wherever the learner should look before moving on.
+A step is a **script**: `do` is a list of commands played in order. Each command is an object with one command key. The editor shows two layers:
+
+- the **area** under discussion (a function, a block, a config section): set by `open` with an anchor, or changed with `spotlight`. It stays bright while everything else is dimmed, until the next area;
+- the **highlight** inside it, which moves with the voice: highlight the lines you're about to talk about, say one or two sentences about them, highlight the next lines, say the next sentences.
+
+Put a `pause` wherever the learner should look before moving on.
 
 ```json
 {
@@ -39,9 +44,9 @@ A step is a **script**: `do` is a list of commands played in order. Each command
       "do": [
         { "open": { "path": "src/api/checkout.ts", "symbol": "checkoutHandler", "note": "HTTP entry point" } },
         { "say": "Everything starts in the checkout handler.", "show": "Everything starts in `checkoutHandler`." },
-        { "highlight": { "match": "validateCart(" } },
+        { "highlight": { "match": "const errors = validateCart(", "endMatch": "return badRequest(errors)" } },
         { "say": "Notice it does almost nothing itself: it validates the cart first." },
-        { "highlight": { "match": "orders.submit(" } },
+        { "highlight": { "match": "const order = await orders.submit(", "endMatch": "return created(order)" } },
         { "say": "Then it hands off to the order service.", "show": "Then it hands off to `OrderService`." },
         { "pause": "Why so thin? ›" },
         { "say": "That's the pattern across this A-P-I layer, so handlers stay thin and testable.", "show": "That's the pattern across this API layer, so handlers stay thin and testable." },
@@ -86,9 +91,10 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
 
 | command | fields | use |
 |---|---|---|
-| `open` | `path` + anchor (`symbol` / `match` / `endMatch` / `lines`), or `commit` + `path` (the file at that commit), or `diff` + `path?`; `dim?`, `note?` | Opens the file (or diff) and makes it the **current target**: later commands default to it. With an anchor it spotlights that range (rest dimmed to 0.3, or `dim`). `diff`: `"abc123"`, `"A..B"` (compare with a reference commit), `"main...feature"` (PR-style) or `"worktree"`; opens side by side. |
-| `highlight` | anchor (`path?` defaults to the current target), `side?` (`"old"`/`"new"`, in a diff), `color?`, `note?`, `id?`, `dim?` | Lights up code. Without `id` it's the **moving highlight**: the next `highlight` or `open` replaces it. With `id` it stays until `clear`, so several can be on screen at once. `color`: `focus` (default), `added`, `removed`, `warning`, `info`. In a diff, the matching lines on the other side light up too. |
-| `clear` | `true` or an `id` | Removes all highlights (and dimming), or one named highlight. |
+| `open` | `path` + anchor (`symbol` / `match` / `endMatch` / `lines`), or `commit` + `path` (the file at that commit), or `diff` + `path?`; `dim?`, `note?` | Opens the file (or diff) and makes it the **current target**: later commands default to it. With an anchor, that range becomes the **area**: kept bright, the rest dimmed (0.3, or `dim`). `diff`: `"abc123"`, `"A..B"` (compare with a reference commit), `"main...feature"` (PR-style) or `"worktree"`; opens side by side. |
+| `spotlight` | anchor, `side?`, `note?`, `dim?` | Changes the area within the current target, without reopening (the next function in the same file, a block on the old side of a diff). Drops the moving highlight. |
+| `highlight` | anchor (`path?` defaults to the current target), `side?` (`"old"`/`"new"`, in a diff), `color?`, `note?`, `id?`, `dim?` | Lights up code, inside the area if there is one. Without `id` it's the **moving highlight**: the next `highlight`, `spotlight` or `open` replaces it, and the area stays. With `id` it stays until `clear`, so several can be on screen at once. `color`: `focus` (default), `added`, `removed`, `warning`, `info`. In a diff, the matching lines on the other side light up too. |
+| `clear` | `true` or an `id` | Removes everything (area, highlights, dimming), or one named highlight. |
 | `scroll` | anchor | Scrolls to code without highlighting it. |
 
 **Timed:**
@@ -124,10 +130,12 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
 
 ### Writing scripts
 
-- **Highlight, then say.** Split narration into short `say`s, each preceded by the `highlight` of what it talks about. A paragraph of four sentences becomes up to four highlight/say pairs. Use short `match` strings copied from the code: they are searched inside the current target, so `"return withRetry("` is enough.
+- **Area, then highlight, then say.** Open (or `spotlight`) the whole unit you're explaining: the function, the class, the block. Then split the narration into short `say`s, each preceded by the `highlight` of the lines it talks about. A paragraph of four sentences becomes up to four highlight/say pairs, all inside the same area.
+- **Highlight what the sentence is about, at its real size.** A `match` alone lights only the line it's on. That's right for one statement; for an `if` block, a loop or a few related lines, add `endMatch` (the range runs from the line with `match` to the line with `endMatch`), or use `lines`. A highlight's `match` is searched inside the area first, so it can be short (`"if (attempt"`), but it must still be copied from the code.
+- **Change the area when the topic changes**, not for every sentence: a new function, the next block of a long function, the other side of a diff. Several sentences about the same function share one area.
 - **Pause every 2–4 sentences**, before switching files, and before a reveal ("So what happens when the charge fails? ›"). A label on the pause tells the learner what's next.
 - **Named highlights for comparisons.** `{ "highlight": { "match": "MAX_RETRIES = 3", "id": "cap", "color": "warning" } }` stays lit while a moving highlight walks through the code that uses it. `clear` it when you move on.
-- **One `open` per file or diff.** Opening something else drops the unnamed highlights, so re-`open` (or `highlight` with a `path`) when you change files, and say so out loud.
+- **One `open` per file or diff.** Opening something else drops the area and the unnamed highlights, so re-`open` when you change files, and say so out loud. Within the same file, use `spotlight` to move the area.
 - **Interactive commands go at the end of a beat**, after the sentences that set them up. A quiz is usually the last command of its step, or of a dedicated quiz step.
 
 ### Diagrams, traces and diffs
@@ -168,7 +176,7 @@ Use diffs (`open` with `diff`, then `highlight`s, with `"side": "old"` for what 
 - **Connect to action.** Say what this means for someone implementing a feature: "If you add a new payment method, this switch is the only place you need to touch."
 - **Quizzes test understanding**, not trivia: "where would you add…", "what happens if…", "why does X go through Y". Give plausible distractors, and give every option an `explain` that teaches something.
 - **Exercises are small and real.** Have the learner change behaviour in a way that confirms their mental model: add a field end to end, add a validation, write a test for an edge case. List the `files` they'll edit, so the diff is scoped to them. Give 2–3 progressive `hints` (direction → location → near-solution). Include a `rubric` (hidden criteria for your review) and a `solution`. Suggest that they work on a scratch branch.
-- Show breadth with named highlights in different files or colors ("these 4 handlers all follow the same pattern"), and depth with one spotlighted `open` and a moving highlight inside it.
+- Show breadth with named highlights in different files or colors ("these 4 handlers all follow the same pattern"), and depth with one area and a moving highlight inside it.
 
 ### Signposting (never jump without warning)
 
@@ -211,7 +219,7 @@ Rules for `say`:
 - **Files and paths**: say the file name only, as spoken: `src/api/checkout.ts` → "the checkout T-S file" or "checkout dot T-S"; `package.json` → "package dot JSON".
 - **Numbers, versions, symbols** in words: `v2` → "version two", `400` → "four hundred" (or "a four-hundred error"), `>=` → "at least", `=>` → "arrow function", `&&` → "and".
 - No Markdown, backticks, URLs, or code in `say`. A code snippet belongs in a `markdown` command, or in `show`, while `say` describes it.
-- **Follow along inside a sentence** with `at`: that spot is highlighted only while the sentence is spoken (e.g. the `catch` inside the highlighted function). Without `at`, identifiers in backticks in `show` are highlighted when they appear in the highlighted code, so put identifiers in backticks in `show`.
+- **Follow along inside a sentence** with `at`: that spot is highlighted only while the sentence is spoken (e.g. the `catch` inside the highlighted block), on top of the area and the highlight. Without `at`, identifiers in backticks in `show` are highlighted when they appear in the highlighted code, so put identifiers in backticks in `show`.
   ```json
   { "say": "If the charge fails with a network error, we wait and try again.", "show": "If `charge()` fails with a network error, we wait and try again.", "at": { "match": "catch (e)" } }
   ```

@@ -253,6 +253,7 @@ nav button { white-space: nowrap; }
 .c-removed .dot { background: var(--vscode-gitDecoration-deletedResourceForeground, #c74e39); }
 .c-warning .dot { background: var(--vscode-editorWarning-foreground, #cca700); }
 .c-info .dot { background: var(--vscode-editorInfo-foreground, #3794ff); }
+.c-area .dot { background: none; border: 1px solid var(--vscode-focusBorder); border-left-width: 3px; }
 .t-pause { border: none; border-top: 1px dashed var(--vscode-panel-border, #8884); margin: 10px 0; }
 .transcript-empty { margin: 10px 0; }
 .pip.hidden { opacity: 0.18; cursor: default; }

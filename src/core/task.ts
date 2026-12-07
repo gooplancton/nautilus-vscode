@@ -38,6 +38,10 @@ export interface PlanInput {
   decisions?: unknown[];
   /** Commands presenting the approach: highlights of the places that will change, and says. */
   do?: unknown[];
+  /** The plan was settled with the learner in chat: start building right away (no approval in VS Code). */
+  agreed?: boolean;
+  /** Choices already made in chat, recorded on the plan step. */
+  decided?: { question: string; choice: string }[];
 }
 
 export interface Change {
@@ -89,9 +93,15 @@ export class TaskOps {
    * Create the task walkthrough from a plan, or revise the plan of the current
    * task (started/done steps are kept; planned ones are replaced).
    */
-  proposePlan(input: PlanInput): { created: boolean; stepIds: string[] } {
+  proposePlan(input: PlanInput, baseline?: string): { created: boolean; stepIds: string[]; approved: boolean } {
     if (!input.steps.length) {
       throw new WalkthroughValidationError('A plan needs at least one step.');
+    }
+    if (input.agreed && input.decisions?.length) {
+      throw new WalkthroughValidationError('An agreed plan has no open decisions: settle them in chat and pass them as `decided`.');
+    }
+    if (input.agreed && !baseline) {
+      throw new WalkthroughValidationError('An agreed plan needs a baseline checkpoint.');
     }
     const ids = new Set<string>();
     for (const st of input.steps) {
@@ -132,8 +142,9 @@ export class TaskOps {
       existing.task.acceptance = input.acceptance;
       existing.task.phase = 'planning';
       existing.steps = [planStep, ...ordered, ...wrap];
+      this.agree(input, baseline);
       this.c.show(PLAN_STEP_ID);
-      return { created: false, stepIds: ordered.map((s) => s.id) };
+      return { created: false, stepIds: ordered.map((s) => s.id), approved: (existing.task.phase as string) === 'building' };
     }
     this.c.start({
       version: 2,
@@ -141,12 +152,35 @@ export class TaskOps {
       task: { brief: input.brief, acceptance: input.acceptance, phase: 'planning', decisions: {} },
       steps: [planStep, ...ordered],
     });
-    return { created: true, stepIds: ordered.map((s) => s.id) };
+    this.agree(input, baseline);
+    return { created: true, stepIds: ordered.map((s) => s.id), approved: !!input.agreed };
+  }
+
+  /** A plan agreed in chat skips the approval: record the choices and start building. */
+  private agree(input: PlanInput, baseline?: string): void {
+    const t = this.task;
+    if (!input.agreed || !t || !baseline) {
+      return;
+    }
+    t.phase = 'building';
+    t.baseline ??= baseline;
+    for (const [i, d] of (input.decided ?? []).entries()) {
+      (t.decisions ??= {})[`decided-${i + 1}`] = { question: d.question, choice: d.choice };
+    }
+    this.c.emit('render');
   }
 
   private planCommands(input: PlanInput): Command[] {
     return parseCommands([
-      { markdown: `${input.brief}${input.acceptance?.length ? `\n\n**Done when**\n${input.acceptance.map((a) => `- ${a}`).join('\n')}` : ''}` },
+      {
+        markdown: [
+          input.brief,
+          input.acceptance?.length ? `**Done when**\n${input.acceptance.map((a) => `- ${a}`).join('\n')}` : '',
+          input.decided?.length ? `**Decided**\n${input.decided.map((d) => `- ${d.question} **${d.choice}**`).join('\n')}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      },
       ...(input.do ?? []),
       ...(input.decisions ?? []).map((d) => ({ decision: d })),
     ]);

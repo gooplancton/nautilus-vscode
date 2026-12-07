@@ -7,6 +7,8 @@ interface FileDecorations {
   dimRanges: vscode.Range[];
   dimOpacity: number;
   focusRanges: vscode.Range[];
+  /** The area under discussion: kept bright (not dimmed), marked with a thin bar. */
+  areaRanges: vscode.Range[];
   /** Color of each focus range (same order). */
   colors: HighlightColor[];
   notes: { range: vscode.Range; text: string }[];
@@ -39,6 +41,15 @@ export class Spotlight implements vscode.Disposable {
     ]),
   );
   private readonly noteType = vscode.window.createTextEditorDecorationType({});
+  /** The area: no tint (the text stays readable for the highlights inside it), a bar on the left. */
+  private readonly areaType = vscode.window.createTextEditorDecorationType({
+    isWholeLine: true,
+    borderWidth: '0 0 0 2px',
+    borderStyle: 'solid',
+    borderColor: new vscode.ThemeColor('focusBorder'),
+    overviewRulerColor: new vscode.ThemeColor('focusBorder'),
+    overviewRulerLane: vscode.OverviewRulerLane.Left,
+  });
   /** One dim type per opacity value (opacity is fixed at type creation). */
   private readonly dimTypes = new Map<number, vscode.TextEditorDecorationType>();
   private files = new Map<string, FileDecorations>();
@@ -47,7 +58,7 @@ export class Spotlight implements vscode.Disposable {
 
   /** Something is spotlighted or highlighted. */
   get hasFocus(): boolean {
-    return [...this.files.values()].some((f) => f.focusRanges.length > 0);
+    return [...this.files.values()].some((f) => f.focusRanges.length > 0 || f.areaRanges.length > 0);
   }
 
   get isEnabled(): boolean {
@@ -84,18 +95,22 @@ export class Spotlight implements vscode.Disposable {
     }
     for (const [key, f] of this.files) {
       if (f.focusRanges.length && targets.some((t) => t.uri.toString() === key)) {
-        f.dimRanges = complement(f.focusRanges);
+        f.dimRanges = complement([...f.focusRanges, ...f.areaRanges]);
       }
     }
     this.applyAll();
   }
 
-  /** Mark targets (each with its own note); with `dim`, also dim the rest of their files. */
-  highlight(targets: { loc: ResolvedLocation; note?: string; color?: HighlightColor }[], dim?: number): void {
+  /** Mark targets (each with its own note; color "area" marks the area under discussion); with `dim`, also dim the rest of their files. */
+  highlight(targets: { loc: ResolvedLocation; note?: string; color?: HighlightColor | 'area' }[], dim?: number): void {
     for (const { loc, note, color } of targets) {
       const f = this.file(loc.uri);
-      f.focusRanges.push(loc.range);
-      f.colors.push(color ?? 'focus');
+      if (color === 'area') {
+        f.areaRanges.push(loc.range);
+      } else {
+        f.focusRanges.push(loc.range);
+        f.colors.push(color ?? 'focus');
+      }
       if (dim !== undefined) {
         f.dimOpacity = dim;
       }
@@ -106,7 +121,7 @@ export class Spotlight implements vscode.Disposable {
     if (dim !== undefined) {
       for (const { loc } of targets) {
         const f = this.file(loc.uri);
-        f.dimRanges = complement(f.focusRanges);
+        f.dimRanges = complement([...f.focusRanges, ...f.areaRanges]);
       }
     }
     this.applyAll();
@@ -116,7 +131,7 @@ export class Spotlight implements vscode.Disposable {
   dimFile(uri: vscode.Uri, dim: number): void {
     const f = this.file(uri);
     f.dimOpacity = dim;
-    f.dimRanges = complement(f.focusRanges);
+    f.dimRanges = complement([...f.focusRanges, ...f.areaRanges]);
     this.applyAll();
   }
 
@@ -138,7 +153,7 @@ export class Spotlight implements vscode.Disposable {
     const k = uri.toString();
     let f = this.files.get(k);
     if (!f) {
-      f = { dimRanges: [], dimOpacity: 0.3, focusRanges: [], colors: [], notes: [] };
+      f = { dimRanges: [], dimOpacity: 0.3, focusRanges: [], areaRanges: [], colors: [], notes: [] };
       this.files.set(k, f);
     }
     return f;
@@ -168,6 +183,7 @@ export class Spotlight implements vscode.Disposable {
       for (const [color, type] of this.colorTypes) {
         editor.setDecorations(type, (f?.focusRanges ?? []).filter((_, i) => f!.colors[i] === color).map(fit));
       }
+      editor.setDecorations(this.areaType, (f?.areaRanges ?? []).map(fit));
       editor.setDecorations(
         this.noteType,
         (f?.notes ?? []).map((n) => {
@@ -192,6 +208,7 @@ export class Spotlight implements vscode.Disposable {
   dispose(): void {
     this.colorTypes.forEach((t) => t.dispose());
     this.noteType.dispose();
+    this.areaType.dispose();
     for (const t of this.dimTypes.values()) {
       t.dispose();
     }

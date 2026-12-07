@@ -4,14 +4,16 @@ export const AGENT_PROTOCOL = `Nautilus runs interactive code walkthroughs insid
 A walkthrough is a JSON document: { version: 2, title, description?, steps: [{ id, title, part?, do: [...] }] }.
 A step is a script: \`do\` is a list of commands played in order, each an object with one command key.
 Scene: open ({ path + anchor } | { commit, path } | { diff: "abc123" | "A..B" | "main...feature" | "worktree", path? }; dim?, note?;
-sets the current target that later commands default to; with an anchor it spotlights it), highlight (anchor, side? "old"|"new" in
-a diff, color? focus|added|removed|warning|info, note?, id? to keep it lit until clear, dim?), clear (true | id), scroll (anchor).
+sets the current target that later commands default to; with an anchor, that range is the AREA: kept bright, the rest dimmed),
+spotlight (anchor, side?: move the area within the target), highlight (anchor, side? "old"|"new" in a diff, color?
+focus|added|removed|warning|info, note?, id? to keep it lit until clear: lights lines inside the area; the unnamed one moves with
+the voice), clear (true | id), scroll (anchor). A match alone lights one line: add endMatch (or lines) to light a block.
 Timed: say ({ say, show?, at?, nodes? }: ONE OR TWO sentences), wait (ms).
 Interactive (each stops playback until the learner continues): pause (true | "Next button label ›"), quiz, exercise, decision.
 Panel content: markdown, diagram (Mermaid; links make nodes clickable), run (a button that runs a shell command).
 Shorthands: trace ({ hops: [{ at, say? }] }: build it with explore_calls), history ({ at, revisions?: [{ commit?, say? }] }:
 build it with snippet_history).
-Write it so the code moves with the voice: highlight X, say a sentence about X, highlight Y, say… Pause every 2-4 sentences
+Write it so the code moves with the voice: open the function (area), highlight lines X, say a sentence about X, highlight Y, say… Pause every 2-4 sentences
 and before switching files. Playback continues by itself; pauses and interactive commands split a step into beats (Next/Back).
 \`reached\` (how far the learner got; later steps are hidden) and each step's \`discussion\` are managed by Nautilus.
 PR walkthroughs go in order of understanding: main purpose → main abstractions → tests → implementation details. For edited or
@@ -45,7 +47,7 @@ Driving a session:
    - walkthrough_finished: congratulate briefly, mention weak spots, offer a follow-up.
    Your feedback belongs in the tools (it shows in the learner's VS Code panel); keep chat replies short.
 Guided tasks (writing new code with the learner, step by step): see the nautilus-guided-task skill. In short:
-propose_plan → wait for approval → for each step: begin_step → write the code (unless the learner writes it) →
+settle the plan with the user in chat → propose_plan with agreed: true (and decided) → for each step: begin_step → write the code (unless the learner writes it) →
 present_change → wait for approve / changes / revert / their submission (review_step) → … → finish_task.
 
 4. Improve the walkthrough when it helps: upsert_step (same id replaces; the learner sees a notice), remove_step,

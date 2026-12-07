@@ -5,7 +5,7 @@
  */
 import * as vscode from 'vscode';
 import { Anchor, Focus, HighlightColor } from '../core/schema';
-import { Scene, SceneHighlight, Target } from '../core/player';
+import { Scene, SceneArea, SceneHighlight, Target } from '../core/player';
 import { mapRange } from '../core/linehistory';
 import { ChangeSet, GitCheckpoints, ResolvedRange } from '../task/checkpoints';
 import { ResolvedLocation, linesAt, resolveLocation, toUri } from './anchors';
@@ -37,6 +37,8 @@ export class Stage {
   private token = 0;
   /** The target on screen, and what is lit. */
   shown?: ShownTarget;
+  /** The area under discussion, resolved. */
+  area?: ResolvedHighlight;
   lit: ResolvedHighlight[] = [];
   /** Problems resolving the current scene (shown in the panel). */
   problems: string[] = [];
@@ -57,6 +59,7 @@ export class Stage {
     this.shownKey = undefined;
     this.revealedKey = undefined;
     this.lit = [];
+    this.area = undefined;
     this.problems = [];
     this.spotlight.clear();
   }
@@ -78,28 +81,37 @@ export class Stage {
         problems.push((e as Error).message);
       }
     }
-    const lit = await Promise.all(scene.highlights.map((h) => this.resolveHighlight(h)));
+    const area = scene.area ? await this.resolveHighlight(areaHighlight(scene.area)) : undefined;
+    // Highlights are looked for inside the area first (a short `match` is enough).
+    const lit = await Promise.all(scene.highlights.map((h) => this.resolveHighlight(h, area && sameDoc(area, h) ? area.loc?.range : undefined)));
     let reveal: ResolvedLocation | undefined;
     if (scene.reveal) {
       const r = scene.reveal;
-      const same = lit.find((x) => x.h.anchor === r.anchor);
+      const same = [...lit, ...(area ? [area] : [])].find((x) => x.h.anchor === r.anchor);
       reveal = same?.loc ?? (await this.resolveAnchor(r.anchor, r.side, r.target).catch(() => undefined));
     }
     if (token !== this.token) {
       return;
     }
-    for (const x of lit) {
+    for (const x of [...(area ? [area] : []), ...lit]) {
       if (x.error) {
         problems.push(x.error);
       }
     }
     this.problems = problems;
     this.lit = lit;
+    this.area = area;
     this.shown = shown;
 
     // Decorate.
     this.spotlight.clear();
-    const items: { loc: ResolvedLocation; note?: string; color: HighlightColor }[] = [];
+    const items: { loc: ResolvedLocation; note?: string; color: HighlightColor | 'area' }[] = [];
+    if (area?.loc) {
+      items.push({ loc: area.loc, note: area.h.note, color: 'area' });
+      if (area.other) {
+        items.push({ loc: area.other, color: 'area' });
+      }
+    }
     for (const x of lit) {
       if (x.loc) {
         items.push({ loc: x.loc, note: x.h.note, color: x.h.color });
@@ -130,7 +142,7 @@ export class Stage {
 
   /** Resolve what a narration line points at, inside the current target. */
   async resolveFocus(f: Focus): Promise<ResolvedLocation | undefined> {
-    const last = this.lit.at(-1);
+    const last = this.lit.at(-1) ?? this.area;
     const target = last?.h.target ?? this.shown?.target;
     if (!target) {
       return undefined;
@@ -145,7 +157,7 @@ export class Stage {
 
   /** Where to look for identifiers mentioned in a sentence: what is lit. */
   scopes(): ResolvedLocation[] {
-    return this.lit.flatMap((x) => (x.loc ? [x.loc] : []));
+    return [...this.lit, ...(this.area ? [this.area] : [])].flatMap((x) => (x.loc ? [x.loc] : []));
   }
 
   // ------------------------------------------------------------ resolving
@@ -206,11 +218,11 @@ export class Stage {
     return { key: `file:${t.path}`, target: t, path: t.path, uri: toUri(t.path), label: t.path };
   }
 
-  private async resolveHighlight(h: SceneHighlight): Promise<ResolvedHighlight> {
+  private async resolveHighlight(h: SceneHighlight, within?: vscode.Range): Promise<ResolvedHighlight> {
     try {
       const target = await this.resolveTarget(h.anchor.path && !h.target.diff ? { ...h.target, path: h.anchor.path } : h.target);
       const side = h.side ?? 'new';
-      const loc = await this.anchorIn(h.anchor, side, target);
+      const loc = await this.anchorIn(h.anchor, side, target, within);
       let other: ResolvedLocation | undefined;
       if (target.diff) {
         const lines: [number, number] = [loc.range.start.line + 1, loc.range.end.line + 1];
@@ -293,6 +305,17 @@ export class Stage {
 /** A file on one side of a resolved range: the old commit, or the new one (the working tree when the range ends there). */
 export function sideUri(range: ResolvedRange, side: 'old' | 'new', path: string): vscode.Uri {
   return side === 'old' ? checkpointUri(range.from, path) : range.to ? checkpointUri(range.to, path) : toUri(path);
+}
+
+/** The area, resolved like a highlight. */
+function areaHighlight(a: SceneArea): SceneHighlight {
+  return { anchor: a.anchor, side: a.side, note: a.note, color: 'focus', target: a.target };
+}
+
+/** A highlight in the same document (and diff side) as the area. */
+function sameDoc(area: ResolvedHighlight, h: SceneHighlight): boolean {
+  const pathOf = (x: SceneHighlight) => x.anchor.path ?? x.target.path;
+  return pathOf(area.h) === pathOf(h) && (area.h.side ?? 'new') === (h.side ?? 'new') && area.h.target.diff === h.target.diff && area.h.target.commit === h.target.commit;
 }
 
 function describe(a: Anchor, path: string): string {

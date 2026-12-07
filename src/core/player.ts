@@ -170,7 +170,7 @@ async function expandHistory(h: HistoryCommand['history'], top: number, src?: Hi
     const today = !it.open.diff;
     out.push({ cmd: { open: today ? { ...it.open, dim: 0.3, note: `${n} · today` } : it.open }, kind: 'open', top, meta });
     if (it.highlight) {
-      out.push({ cmd: { highlight: { lines: it.highlight, side: 'new', dim: 0.3, note: `${n} · ${it.label.split(' ')[0]}` } }, kind: 'highlight', top });
+      out.push({ cmd: { spotlight: { lines: it.highlight, side: 'new', note: `${n} · ${it.label.split(' ')[0]}` } }, kind: 'spotlight', top });
     }
     out.push({ cmd: { say: it.say, ...(it.show ? { show: it.show } : {}) }, kind: 'say', top });
     if (!h.autoplay && i < items.length - 1) {
@@ -204,16 +204,25 @@ export interface SceneHighlight {
   target: Target;
 }
 
+/** The area under discussion: kept bright while highlights move inside it. */
+export interface SceneArea {
+  anchor: Anchor;
+  side?: 'old' | 'new';
+  note?: string;
+  target: Target;
+}
+
 export interface Scene {
   target?: Target;
   /** Opacity of the rest of the target's file(s); undefined = no dimming. */
   dim?: number;
+  area?: SceneArea;
   highlights: SceneHighlight[];
   /** What to scroll to (undefined: the top of the target). */
   reveal?: { anchor: Anchor; side?: 'old' | 'new'; target: Target };
 }
 
-export const SCENE_KINDS: ReadonlySet<CommandKind> = new Set(['open', 'highlight', 'clear', 'scroll']);
+export const SCENE_KINDS: ReadonlySet<CommandKind> = new Set(['open', 'spotlight', 'highlight', 'clear', 'scroll']);
 
 export const emptyScene = (): Scene => ({ highlights: [] });
 
@@ -229,10 +238,20 @@ export function applyScene(scene: Scene, cmd: Command): Scene {
     const anchored = hasAnchor(o);
     const anchor: Anchor = { path: o.path, symbol: o.symbol, match: o.match, endMatch: o.endMatch, lines: o.lines };
     const highlights = scene.highlights.filter((h) => h.id);
-    if (anchored) {
-      highlights.push({ anchor, color: 'focus', note: o.note, target });
-    }
-    return { target, dim: o.dim ?? (anchored ? 0.3 : undefined), highlights, reveal: anchored ? { anchor, target } : undefined };
+    const area = anchored ? { anchor, note: o.note, target } : undefined;
+    return { target, dim: o.dim ?? (anchored ? 0.3 : undefined), area, highlights, reveal: anchored ? { anchor, target } : undefined };
+  }
+  if (kind === 'spotlight') {
+    const { side, note, dim, ...anchor } = (cmd as Extract<Command, { spotlight: unknown }>).spotlight;
+    const target = scene.target ?? { path: anchor.path };
+    return {
+      ...scene,
+      target,
+      dim: dim ?? scene.dim ?? 0.3,
+      area: { anchor, side, note, target },
+      highlights: scene.highlights.filter((h) => h.id),
+      reveal: { anchor, side, target },
+    };
   }
   if (kind === 'highlight') {
     const h = (cmd as Extract<Command, { highlight: unknown }>).highlight;
@@ -244,7 +263,7 @@ export function applyScene(scene: Scene, cmd: Command): Scene {
   }
   if (kind === 'clear') {
     const c = (cmd as Extract<Command, { clear: unknown }>).clear;
-    return c === true ? { ...scene, dim: undefined, highlights: [] } : { ...scene, highlights: scene.highlights.filter((h) => h.id !== c) };
+    return c === true ? { ...scene, dim: undefined, area: undefined, highlights: [] } : { ...scene, highlights: scene.highlights.filter((h) => h.id !== c) };
   }
   if (kind === 'scroll') {
     const a = (cmd as Extract<Command, { scroll: unknown }>).scroll;
@@ -518,7 +537,8 @@ export function lintWalkthrough(wt: NormalizedWalkthrough): string[] {
           out.push(`${at}: a say has ${n} sentences; keep it to one or two, and split the rest into highlight + say pairs.`);
         }
       }
-      if ((kind === 'highlight' || kind === 'scroll') && !opened && !(c as { highlight?: { path?: string } }).highlight?.path) {
+      const own = (c as Record<string, { path?: string } | undefined>)[kind];
+      if ((kind === 'highlight' || kind === 'spotlight' || kind === 'scroll') && !opened && !own?.path) {
         out.push(`${at}: ${kind} before any open, without a path.`);
       }
     });

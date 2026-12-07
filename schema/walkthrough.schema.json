@@ -290,6 +290,76 @@
                 {
                   "type": "object",
                   "properties": {
+                    "spotlight": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "description": "Defaults to the file of the last `open`.",
+                          "type": "string"
+                        },
+                        "symbol": {
+                          "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                          "type": "string"
+                        },
+                        "match": {
+                          "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                          "type": "string"
+                        },
+                        "endMatch": {
+                          "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                          "type": "string"
+                        },
+                        "lines": {
+                          "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                          "type": "array",
+                          "items": [
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            }
+                          ],
+                          "additionalItems": false,
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        "side": {
+                          "description": "When a diff is open: \"new\" (default, after the change) or \"old\" (before it: for deleted or rewritten code).",
+                          "type": "string",
+                          "enum": [
+                            "old",
+                            "new"
+                          ]
+                        },
+                        "note": {
+                          "description": "Inline annotation at the end of the first line.",
+                          "type": "string"
+                        },
+                        "dim": {
+                          "description": "Opacity of the rest of the file (default 0.3).",
+                          "type": "number",
+                          "minimum": 0.05,
+                          "maximum": 1
+                        }
+                      },
+                      "additionalProperties": false,
+                      "description": "The area under discussion: kept bright, the rest dimmed, while highlights move inside it."
+                    }
+                  },
+                  "required": [
+                    "spotlight"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Change the area under discussion (kept bright, the rest dimmed) without reopening; drops the moving highlight."
+                },
+                {
+                  "type": "object",
+                  "properties": {
                     "clear": {
                       "anyOf": [
                         {
@@ -1148,6 +1218,76 @@
                         ],
                         "additionalProperties": false,
                         "description": "Light up code in the current target."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "spotlight": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "description": "Defaults to the file of the last `open`.",
+                                "type": "string"
+                              },
+                              "symbol": {
+                                "description": "Dotted symbol path resolved via the language server, e.g. \"OrderService.submit\" or \"handleRequest\". Most robust anchor; preferred.",
+                                "type": "string"
+                              },
+                              "match": {
+                                "description": "Literal text to search for (first occurrence). The anchor starts at the line containing it. Use a distinctive snippet.",
+                                "type": "string"
+                              },
+                              "endMatch": {
+                                "description": "Literal text marking the end of the range; searched for after `match`. The range ends on its line.",
+                                "type": "string"
+                              },
+                              "lines": {
+                                "description": "1-based inclusive [start, end] line range. Fallback when symbol/match are absent or fail.",
+                                "type": "array",
+                                "items": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                ],
+                                "additionalItems": false,
+                                "minItems": 2,
+                                "maxItems": 2
+                              },
+                              "side": {
+                                "description": "When a diff is open: \"new\" (default, after the change) or \"old\" (before it: for deleted or rewritten code).",
+                                "type": "string",
+                                "enum": [
+                                  "old",
+                                  "new"
+                                ]
+                              },
+                              "note": {
+                                "description": "Inline annotation at the end of the first line.",
+                                "type": "string"
+                              },
+                              "dim": {
+                                "description": "Opacity of the rest of the file (default 0.3).",
+                                "type": "number",
+                                "minimum": 0.05,
+                                "maximum": 1
+                              }
+                            },
+                            "additionalProperties": false,
+                            "description": "The area under discussion: kept bright, the rest dimmed, while highlights move inside it."
+                          }
+                        },
+                        "required": [
+                          "spotlight"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Change the area under discussion (kept bright, the rest dimmed) without reopening; drops the moving highlight."
                       },
                       {
                         "type": "object",
