@@ -32,7 +32,6 @@ import {
   applyScene,
   expandCommands,
   lintWalkthrough,
-  sceneAt,
   spokenLines,
 } from './core/player';
 import { Stage } from './vscode/stage';
@@ -42,7 +41,9 @@ import { PinView, pinView, shortSha, walkthroughPaths } from './core/pin';
 import { runKokoroSetup } from './vscode/kokoroSetup';
 import { CHECKPOINT_SCHEME, ChangeDecorations, CheckpointContentProvider, openStepDiff } from './vscode/changes';
 import { GitCheckpoints } from './task/checkpoints';
-import { CallNode, TaskHost, finalChange } from './core/tools';
+import { CallNode, ReplayHost, TaskHost, finalChange, requireWorkingReplay } from './core/tools';
+import { ReplayFile, allWrites, remaining, runWrites, screenLines, writesBefore, writesIn } from './core/replay';
+import { REPLAY_SCHEME, ReplayEditor } from './vscode/replay';
 import { PLAN_STEP_ID } from './core/task';
 import { ChangedFile } from './core/schema';
 import { TtsEngine, TtsEnv, createTts, kokoroAvailability, readTtsConfig } from './vscode/tts';
@@ -71,6 +72,10 @@ class Controller implements vscode.Disposable, McpHost {
   private terminal?: vscode.Terminal;
   private disposables: vscode.Disposable[] = [];
 
+  /** Replays: the documents being typed. */
+  private readonly replayEditor: ReplayEditor;
+  /** Why the loaded replay can't be shown. */
+  private replayError?: string;
   /** Renders player scenes in the editor. */
   private readonly stage: Stage;
   /** Plays the current step's commands. */
@@ -88,6 +93,7 @@ class Controller implements vscode.Disposable, McpHost {
   private spotlightOff = false;
   private checkpoints?: GitCheckpoints;
   private gitReady = false;
+  private gitInit: Promise<void> = Promise.resolve();
   /** The loaded walkthrough's pinned commit vs what is checked out. */
   private pin?: PinView;
   private pinCheck = 0;
@@ -110,7 +116,9 @@ class Controller implements vscode.Disposable, McpHost {
   constructor(private readonly ctx: vscode.ExtensionContext) {
     this.tts = createTts(readTtsConfig(), this.ttsEnv());
     this.panel = new WalkthroughPanel(ctx.extensionUri, (m) => void this.onPanelMessage(m).catch((e) => this.showError(e)));
-    this.stage = new Stage(this.spotlight, () => (this.gitReady ? this.checkpoints : undefined), (m) => this.log(m));
+    const git = () => (this.gitReady ? this.checkpoints : undefined);
+    this.replayEditor = new ReplayEditor(git, () => vscode.workspace.getConfiguration('nautilus.replay').get('typingSpeed', 140));
+    this.stage = new Stage(this.spotlight, git, this.replayEditor, (m) => this.log(m));
     this.player = new Player(this.effects());
     this.disposables.push(
       this.out,
@@ -118,6 +126,8 @@ class Controller implements vscode.Disposable, McpHost {
       this.changeDecorations,
       this.narrationFocus,
       vscode.workspace.registerTextDocumentContentProvider(CHECKPOINT_SCHEME, new CheckpointContentProvider(() => this.checkpoints)),
+      this.replayEditor,
+      vscode.workspace.registerTextDocumentContentProvider(REPLAY_SCHEME, this.replayEditor),
       vscode.workspace.onDidSaveTextDocument(() => this.refreshLiveChange()),
       this.status,
       vscode.window.registerWebviewViewProvider(WalkthroughPanel.viewId, this.panel, {
@@ -156,7 +166,7 @@ class Controller implements vscode.Disposable, McpHost {
       }
       this.scheduleTaskSave();
     });
-    void this.initGit();
+    this.gitInit = this.initGit().catch((e) => this.log(`git: ${String(e)}`));
     this.session.events.onListeningChange(() => this.render());
     this.status.command = 'nautilus.showPlayer';
     this.registerCommands();
@@ -182,6 +192,9 @@ class Controller implements vscode.Disposable, McpHost {
       throw new WalkthroughValidationError(`${p} is not valid JSON: ${(e as Error).message}`);
     }
     const wt = parseWalkthrough(json);
+    if (origin === 'agent') {
+      await requireWorkingReplay(this, wt);
+    }
     void this.excludeWalkthroughs();
     this.exercises.reset();
     this.pendingUserLoad = origin === 'user';
@@ -198,8 +211,8 @@ class Controller implements vscode.Disposable, McpHost {
     if (!wt) {
       throw new WalkthroughValidationError('No walkthrough is loaded.');
     }
-    // Learning walkthroughs are pinned to the commit they describe (tasks have their own baseline).
-    if (!wt.task && (opts.repin || !wt.commit) && this.gitReady) {
+    // Learning walkthroughs are pinned to the commit they describe (tasks and replays have their own versions).
+    if (!wt.task && !wt.replay && (opts.repin || !wt.commit) && this.gitReady) {
       const head = await this.checkpoints!.head();
       if (head) {
         Object.assign(wt, { commit: head.sha, branch: head.branch });
@@ -249,6 +262,11 @@ class Controller implements vscode.Disposable, McpHost {
       diffBetween: (from, to) => cp.diff(from, to),
       saveTask: () => this.saveTask(),
     };
+  }
+
+  /** Replays need git (the change is frozen as commits); undefined otherwise. */
+  get replay(): ReplayHost | undefined {
+    return this.gitReady ? this.replayEditor : undefined;
   }
 
   private async initGit(): Promise<void> {
@@ -436,14 +454,24 @@ class Controller implements vscode.Disposable, McpHost {
       return { activeFile: null };
     }
     const sel = e.selection;
-    const selected = e.document.getText(sel);
+    const all = e.document.getText(sel);
+    const selected = all.length > 4000 ? `${all.slice(0, 4000)}…` : all;
+    const replayed = this.replayEditor.fileOf(e.document.uri);
+    if (replayed) {
+      const at = this.selectionInReplay(replayed, sel);
+      return {
+        activeFile: replayed.path,
+        inReplay: 'the file as it stands at this point of the replay; line numbers are those of the finished file',
+        selection: sel.isEmpty ? { cursorLine: at.lines?.[0] } : { lines: at.lines, text: selected },
+      };
+    }
     return {
       activeFile: toRelative(e.document.uri),
       languageId: e.document.languageId,
       visibleLines: e.visibleRanges.map((r) => [r.start.line + 1, r.end.line + 1]),
       selection: sel.isEmpty
         ? { cursorLine: sel.active.line + 1 }
-        : { lines: [sel.start.line + 1, sel.end.line + 1], text: selected.length > 4000 ? `${selected.slice(0, 4000)}…` : selected },
+        : { lines: [sel.start.line + 1, sel.end.line + 1], text: selected },
       dirty: e.document.isDirty,
     };
   }
@@ -484,6 +512,20 @@ class Controller implements vscode.Disposable, McpHost {
 
   // --------------------------------------------------------- step runtime
 
+  private replayReady: Promise<void> = Promise.resolve();
+
+  private async openReplay(wt: NormalizedWalkthrough | undefined): Promise<void> {
+    try {
+      if (wt?.replay) {
+        await this.gitInit;
+      }
+      await this.replayEditor.use(wt?.replay);
+    } catch (e) {
+      this.replayError = (e as Error).message;
+      this.log(`Replay: ${this.replayError}`);
+    }
+  }
+
   private async activateStep(): Promise<void> {
     const token = ++this.activation;
     this.player.stop();
@@ -502,6 +544,8 @@ class Controller implements vscode.Disposable, McpHost {
     if (wtChanged) {
       this.lastWalkthrough = wt;
       this.stage.reset();
+      this.replayError = undefined;
+      this.replayReady = this.openReplay(wt);
       if (wt) {
         this.panel.reveal();
         void this.maybeOfferKokoro();
@@ -530,6 +574,7 @@ class Controller implements vscode.Disposable, McpHost {
         await this.exercises.snapshot(`${step.id}/${i}`, (c as ExerciseCommand).exercise.files);
       }
     }
+    await this.replayReady;
     let list: Expanded[];
     try {
       list = await expandCommands(step.do, this.historySource());
@@ -540,7 +585,7 @@ class Controller implements vscode.Disposable, McpHost {
     if (token !== this.activation) {
       return; // the learner moved on meanwhile
     }
-    this.player.load(list, this.session.revealedIn(step));
+    this.player.load(list, this.session.revealedIn(step), wt.replay && writesBefore(wt, step));
 
     // Guided task step: mark its change in the editor.
     const change = step.task?.change;
@@ -571,7 +616,12 @@ class Controller implements vscode.Disposable, McpHost {
         }
       },
       say: (cmd) => this.say(cmd),
+      write: (before, after) => {
+        this.narrationFocus.clear();
+        return this.stage.write(before, after);
+      },
       stopSpeech: () => {
+        this.replayEditor.cancel();
         this.tts.stop();
         this.cancelSleep();
         this.narrationFocus.clear();
@@ -609,6 +659,7 @@ class Controller implements vscode.Disposable, McpHost {
 
   /** Speak one say command (or wait a reading delay without a voice), following the code it talks about. */
   private async say(cmd: SayCommand): Promise<void> {
+    this.saying = cmd;
     void this.followCode(cmd);
     try {
       if (this.tts.name === 'off') {
@@ -618,9 +669,15 @@ class Controller implements vscode.Disposable, McpHost {
         await this.tts.speak([sayToSpeech(cmd.say)]);
       }
     } finally {
-      this.narrationFocus.clear();
+      if (this.saying === cmd) {
+        this.saying = undefined;
+        this.narrationFocus.clear();
+      }
     }
   }
+
+  /** The sentence being spoken. */
+  private saying?: SayCommand;
 
   private sleepCancel?: () => void;
 
@@ -651,9 +708,15 @@ class Controller implements vscode.Disposable, McpHost {
     if (mode === 'off') {
       return;
     }
+    if (this.stage.writing) {
+      await this.stage.writing; // the code it talks about is still being typed
+      if (this.saying !== cmd) {
+        return;
+      }
+    }
     if (cmd.at) {
       const loc = await this.stage.resolveFocus(cmd.at);
-      if (loc) {
+      if (loc && this.saying === cmd) {
         this.narrationFocus.show(loc.uri, [loc.range], 'lines');
       }
       return;
@@ -665,7 +728,7 @@ class Controller implements vscode.Disposable, McpHost {
     for (const scope of this.stage.scopes()) {
       const doc = await vscode.workspace.openTextDocument(scope.uri);
       const words = findWords(doc, scope.range, groups);
-      if (words.length) {
+      if (words.length && this.saying === cmd) {
         this.narrationFocus.show(scope.uri, words, 'words');
         return;
       }
@@ -674,9 +737,9 @@ class Controller implements vscode.Disposable, McpHost {
 
   /** Run an agent's discussion commands now (an aside: the step's own scene comes back on Next). */
   private async runAside(cmds: Command[]): Promise<void> {
-    this.player.stop();
     const token = this.activation;
-    let scene = sceneAt(this.player.list, this.player.position);
+    await this.haltPlayer();
+    let scene = this.player.scene;
     this.asidePlaying = true;
     this.render();
     try {
@@ -697,6 +760,15 @@ class Controller implements vscode.Disposable, McpHost {
     } finally {
       this.asidePlaying = false;
       this.render();
+    }
+  }
+
+  /** Stop playing; a half-typed block is completed at once. */
+  private async haltPlayer(): Promise<void> {
+    const typing = !!this.stage.writing;
+    this.player.stop();
+    if (typing) {
+      await this.stage.render(this.player.scene);
     }
   }
 
@@ -731,11 +803,15 @@ class Controller implements vscode.Disposable, McpHost {
     const uri = toUri(file);
     const raw = JSON.parse(Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8')) as {
       reached?: unknown;
+      replay?: { comments?: unknown };
       steps?: { id?: string; discussion?: unknown }[];
     };
     const before = JSON.stringify(raw);
     if (wt.reached) {
       raw.reached = wt.reached;
+    }
+    if (raw.replay && wt.replay?.comments) {
+      raw.replay.comments = wt.replay.comments;
     }
     for (const st of raw.steps ?? []) {
       const live = wt.steps.find((x) => x.id === st.id);
@@ -855,6 +931,14 @@ class Controller implements vscode.Disposable, McpHost {
     const finishing = target === 'next' && this.positionModel().isLast;
     s.goto(target, 'user');
     if (finishing) {
+      const drafts = s.draftComments.length;
+      if (drafts) {
+        const pick = await vscode.window.showInformationMessage(`That was the whole replay. You have ${drafts} comment${drafts > 1 ? 's' : ''} your agent hasn't seen yet.`, 'Send Review');
+        if (pick && s.draftComments.length) {
+          s.sendReview();
+        }
+        return;
+      }
       void vscode.window.showInformationMessage(`🎉 You finished "${s.walkthrough.title}".`);
     }
   }
@@ -873,7 +957,7 @@ class Controller implements vscode.Disposable, McpHost {
         // The learner went back to a branch themselves.
         await this.setPinReturn(undefined);
       }
-      if (wt?.commit && !wt.task) {
+      if (wt?.commit && !wt.task && !wt.replay) {
         const sha = await cp.resolveCommit(wt.commit);
         const compare = sha && head ? await cp.compareWith(sha, walkthroughPaths(wt)).catch(() => undefined) : undefined;
         pin = pinView({ commit: sha ?? wt.commit, branch: wt.branch, head, compare });
@@ -980,7 +1064,7 @@ class Controller implements vscode.Disposable, McpHost {
 
   private stopSpeaking(): void {
     this.asidePlaying = false;
-    this.player.stop();
+    void this.haltPlayer();
     this.cancelSleep();
     this.tts.stop();
     this.narrationFocus.clear();
@@ -1022,6 +1106,7 @@ class Controller implements vscode.Disposable, McpHost {
     }
     const r = (text: string | undefined) => (text ? this.md.render(text) : undefined);
     const ri = (text: string) => this.md.renderInline(text);
+    const replayed = step && this.replayedWrites(step);
     const partsModel = partsView(wt.steps, s.index, (i) => s.isStepComplete(wt.steps[i]));
     this.panel.render({
       ...base,
@@ -1057,6 +1142,7 @@ class Controller implements vscode.Disposable, McpHost {
         prDescription: wt.task.prDescription,
       },
       play: step && this.playModel(),
+      replay: wt.replay && this.replayModel(wt),
       step: step && {
         id: step.id,
         title: step.title,
@@ -1076,9 +1162,9 @@ class Controller implements vscode.Disposable, McpHost {
           live: !step.task.change && step.task.status === 'your_turn',
           thread: (step.task.thread ?? []).map((t) => ({ from: t.from, html: r(t.text) })),
         },
-        problems: this.stage.problems,
+        problems: [...(this.replayError ? [this.replayError] : []), ...this.stage.problems],
         transcript: this.player.list.slice(0, this.player.revealed).flatMap((e, i) => {
-          const m = this.commandModel(step, e, i);
+          const m = e.kind === 'write' ? replayed?.get(i) : this.commandModel(step, e, i);
           return m ? [m] : [];
         }),
         discussion: (step.discussion ?? []).map((d, n) => {
@@ -1095,6 +1181,110 @@ class Controller implements vscode.Disposable, McpHost {
         }),
       },
     });
+  }
+
+  /** Transcript rows of a step's `write` commands, by command index. */
+  private replayedWrites(step: NormalizedStep) {
+    const wt = this.session.walkthrough;
+    const out = new Map<number, { type: 'write'; i: number; path: string; label: string; added: number; removed: number; lines?: [number, number]; noteHtml?: string; error?: string }>();
+    if (!wt?.replay) {
+      return out;
+    }
+    const before = writesBefore(wt, step);
+    const { results } = runWrites(this.replayEditor.files ?? new Map(), [...before, ...writesIn(step.do)]);
+    let n = before.length;
+    this.player.list.forEach((e, i) => {
+      if (e.kind !== 'write') {
+        return;
+      }
+      const r = results[n++];
+      const { note } = (e.cmd as { write: { note?: string } }).write;
+      if (r) {
+        out.set(i, {
+          type: 'write',
+          i,
+          path: r.path,
+          label: `${r.path}${r.lines ? `:${r.lines[0]}${r.lines[1] > r.lines[0] ? `-${r.lines[1]}` : ''}` : ''}`,
+          added: r.adds.length,
+          removed: r.dels.length,
+          lines: r.lines,
+          noteHtml: note && this.md.renderInline(note),
+          error: r.error,
+        });
+      }
+    });
+    return out;
+  }
+
+  private replayModel(wt: NormalizedWalkthrough) {
+    const { files } = this.replayEditor;
+    const atEnd = this.positionModel().isLast && this.player.done;
+    return {
+      inferred: wt.replay!.reasons === 'inferred',
+      label: wt.replay!.label,
+      atEnd,
+      comments: (wt.replay!.comments ?? []).map((c) => ({
+        id: c.id,
+        where: c.path ? `${c.path}${c.lines ? `:${c.lines[0]}${c.lines[1] > c.lines[0] ? `-${c.lines[1]}` : ''}` : ''}` : (wt.steps.find((x) => x.id === c.step)?.title ?? 'General'),
+        text: c.text,
+        sent: !!c.sent,
+      })),
+      notShown: atEnd && files ? remaining(files, runWrites(files, allWrites(wt)).applied) : [],
+    };
+  }
+
+  /** Comment on a written block (`i`: its place in the transcript), or on the whole step. */
+  private comment(text: string, i?: number): void {
+    const step = this.session.currentStep;
+    if (!step) {
+      return;
+    }
+    const w = i === undefined ? undefined : this.replayedWrites(step).get(i);
+    const file = w && this.replayEditor.files?.get(w.path);
+    // Typed lines sit next to each other, or around unchanged ones; quote the finished code they span.
+    const code = file && w.lines ? file.newText.split('\n').slice(w.lines[0] - 1, w.lines[1]).join('\n') : undefined;
+    this.session.addComment({ step: step.id, path: w?.path, lines: w?.lines, code: code && clipCode(code), text });
+  }
+
+  /** The selected lines of a replayed file, in the finished file's numbering (unknown while a block is being typed). */
+  private selectionInReplay(file: ReplayFile, { start, end }: vscode.Selection): { lines?: [number, number]; code?: string } {
+    const last = end.character === 0 && end.line > start.line ? end.line : end.line + 1;
+    return this.stage.writing ? {} : screenLines(file, this.replayEditor.applied, [start.line + 1, last]);
+  }
+
+  /** Comment on the lines selected in a replayed file. */
+  private async commentOnSelection(): Promise<void> {
+    const e = vscode.window.activeTextEditor;
+    const file = e && this.replayEditor.fileOf(e.document.uri);
+    const step = this.session.currentStep;
+    if (!e || !file || !step) {
+      void vscode.window.showInformationMessage('Select code in a file that is being replayed first.');
+      return;
+    }
+    const at = this.selectionInReplay(file, e.selection); // before stopping: completing a half-typed block moves the lines
+    const code = at.code ?? e.document.getText(e.selection);
+    await this.haltPlayer();
+    const text = await vscode.window.showInputBox({ prompt: `Comment on ${file.path}${at.lines ? `:${at.lines[0]}-${at.lines[1]}` : ''}`, placeHolder: 'What should change, or what is unclear?', ignoreFocusOut: true });
+    if (text?.trim()) {
+      this.session.addComment({ step: step.id, path: file.path, lines: at.lines, code: clipCode(code), text });
+    }
+  }
+
+  /** Go back to the code a comment is about. */
+  private async showComment(id: string): Promise<void> {
+    const c = this.session.walkthrough?.replay?.comments?.find((x) => x.id === id);
+    const version = this.replayEditor.version;
+    if (!c?.path || !version) {
+      return;
+    }
+    await this.haltPlayer();
+    const uri = checkpointUriOf(version, c.path);
+    if (c.lines) {
+      await this.spotlight.reveal(linesAt(uri, c.path, c.lines));
+    } else {
+      await vscode.window.showTextDocument(uri, { preview: true, viewColumn: codeColumn() });
+    }
+    this.stage.newStep(); // the next render brings the replay back
   }
 
   /** Playback state for the panel: what is spoken, and what Next / Play do. */
@@ -1543,6 +1733,32 @@ class Controller implements vscode.Disposable, McpHost {
         }
         return;
       }
+      case 'stopToComment':
+        this.stopSpeaking();
+        return;
+      case 'comment':
+        this.comment(m.text, m.i);
+        return;
+      case 'removeComment':
+        s.removeComment(m.id);
+        return;
+      case 'showComment':
+        return this.showComment(m.id);
+      case 'sendReview':
+        s.sendReview(m.note);
+        return;
+      case 'copyReviewPrompt':
+        await vscode.env.clipboard.writeText('I sent review comments on your Nautilus replay. Call the nautilus wait_for_event tool with timeoutSeconds 0 to get them, then go through every comment: make the changes I ask for in the code, and answer here where I ask a question or you disagree.');
+        void vscode.window.showInformationMessage('Prompt copied. Paste it into your agent.');
+        return;
+      case 'openReplayDiff': {
+        const r = s.walkthrough?.replay;
+        if (r) {
+          await vscode.commands.executeCommand('vscode.diff', checkpointUriOf(r.from, m.path), checkpointUriOf(r.to, m.path), `${m.path} (not in the replay)`, { preview: true, viewColumn: codeColumn() });
+          this.stage.newStep();
+        }
+        return;
+      }
       case 'copyPr':
         await vscode.env.clipboard.writeText(s.walkthrough?.task?.prDescription ?? '');
         void vscode.window.showInformationMessage('PR description copied.');
@@ -1623,7 +1839,9 @@ class Controller implements vscode.Disposable, McpHost {
     reg('nautilus.stopNarration', () => this.stopSpeaking());
     reg('nautilus.askAboutSelection', async () => {
       const e = vscode.window.activeTextEditor;
-      const where = e && !e.selection.isEmpty ? ` (about ${toRelative(e.document.uri)}:${e.selection.start.line + 1}-${e.selection.end.line + 1})` : '';
+      const file = e && this.replayEditor.fileOf(e.document.uri);
+      const lines = e && (file ? this.selectionInReplay(file, e.selection).lines : [e.selection.start.line + 1, e.selection.end.line + 1]);
+      const where = e && !e.selection.isEmpty ? ` (about ${file?.path ?? toRelative(e.document.uri)}${lines ? `:${lines[0]}-${lines[1]}` : ''}${file ? ', as replayed' : ''})` : '';
       const text = await vscode.window.showInputBox({ prompt: `Ask your agent${where}` });
       if (text) {
         this.session.ensureLive();
@@ -1631,6 +1849,7 @@ class Controller implements vscode.Disposable, McpHost {
         this.panel.reveal();
       }
     });
+    reg('nautilus.commentOnSelection', () => this.commentOnSelection());
     reg('nautilus.copyTutorPrompt', async () => {
       await vscode.env.clipboard.writeText(this.agentPrompt());
       void vscode.window.showInformationMessage('Tutor prompt copied. Paste it into your agent.');
@@ -1751,6 +1970,7 @@ class Controller implements vscode.Disposable, McpHost {
       [
         { label: 'nautilus-walkthrough', description: 'learning walkthroughs and tutoring', picked: true },
         { label: 'nautilus-guided-task', description: 'guided tasks: turn a plan into reviewed steps (for the planner agent)', picked: true },
+        { label: 'nautilus-replay', description: 'replays: watch a finished change being rebuilt, with the reasoning', picked: true },
       ],
       { canPickMany: true, placeHolder: 'Which skills?' },
     );
@@ -2023,6 +2243,12 @@ async function exists(uri: vscode.Uri): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** A quote short enough for a message. */
+function clipCode(code: string): string {
+  const l = code.split('\n');
+  return l.length > 30 ? [...l.slice(0, 30), `… (${l.length - 30} more lines)`].join('\n') : code;
 }
 
 function checkpointUriOf(commit: string, path: string): vscode.Uri {

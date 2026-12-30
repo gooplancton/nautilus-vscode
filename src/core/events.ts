@@ -7,7 +7,7 @@
 export type SessionEvent =
   | { type: 'step_changed'; stepId: string; index: number; title: string; /** Title of the detour the step belongs to. */ detour?: string }
   | { type: 'walkthrough_loaded'; title: string; path?: string }
-  | { type: 'walkthrough_finished'; title: string }
+  | { type: 'walkthrough_finished'; title: string; /** Set when it was a replay. */ replay?: { commentsSent: number } }
   | {
       type: 'quiz_answered';
       stepId: string;
@@ -37,6 +37,16 @@ export type SessionEvent =
       note?: string;
       attempt: number;
       needsGrading: boolean;
+    }
+  // ---- replays
+  | {
+      type: 'replay_reviewed';
+      title: string;
+      /** Commit the comments' line numbers refer to (the replayed version). */
+      version: string;
+      reasons: 'author' | 'inferred';
+      comments: { id: string; stepId: string; step: string; path?: string; lines?: [number, number]; code?: string; text: string }[];
+      note?: string;
     }
   // ---- guided tasks
   | {

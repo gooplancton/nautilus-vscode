@@ -158,3 +158,19 @@ test('walkthrough files stay out of step diffs and reverts, and get excluded fro
   assert.doesNotMatch(git(dir, 'status', '--porcelain', '--untracked-files=all'), /walkthrough/);
   assert.match(fs.readFileSync(path.join(dir, '.git', 'info', 'exclude'), 'utf8'), /^\*\.walkthrough\.json$/m);
 });
+
+test('an edit of the same length right after a commit is not missed', async () => {
+  const dir = repo();
+  const file = path.join(dir, 'a.ts');
+  // Same second and size as what the index recorded; the snapshot is taken later.
+  const t = Math.floor(Date.now() / 1000) - 10;
+  fs.utimesSync(file, t, t);
+  git(dir, 'add', 'a.ts');
+  git(dir, 'update-index', '--refresh');
+  fs.utimesSync(path.join(dir, '.git', 'index'), t, t);
+  fs.writeFileSync(file, 'one\nTWO\nthree\n');
+  fs.utimesSync(file, t, t);
+  const cp = new GitCheckpoints(dir);
+  const d = await cp.diff(git(dir, 'rev-parse', 'HEAD').trim());
+  assert.deepEqual(d.files.map((f) => f.path), ['a.ts']);
+});

@@ -50,6 +50,13 @@ Guided tasks (writing new code with the learner, step by step): see the nautilus
 settle the plan with the user in chat → propose_plan with agreed: true (and decided) → for each step: begin_step → write the code (unless the learner writes it) →
 present_change → wait for approve / changes / revert / their submission (review_step) → … → finish_task.
 
+Replays (watching a finished change being rebuilt, narrated like a live-coding session): see the nautilus-replay skill. In
+short: prepare_replay freezes the change → a walkthrough with that \`replay\` (plus reasons: "author" if you wrote the code in
+this session, else "inferred") whose steps use write ({ path, match?, endMatch?, lines?, side? "old" }: names a block of the
+finished file; Nautilus types its changed lines from the real diff; without an anchor, all that is left in the file). The says
+after a write are spoken while it is typed. Order the blocks by understanding. load_walkthrough refuses blocks that don't fit
+and lists changes not shown. The user's comments arrive together as replay_reviewed: address each one in the real files.
+
 4. Improve the walkthrough when it helps: upsert_step (same id replaces; the learner sees a notice), remove_step,
    manage_detour (keep a good detour for future learners, drop a useless one), then save_walkthrough.
 Keep narration conversational: short says, one idea per step.`;

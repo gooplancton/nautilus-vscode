@@ -7,10 +7,12 @@ import * as vscode from 'vscode';
 import { Anchor, Focus, HighlightColor } from '../core/schema';
 import { Scene, SceneArea, SceneHighlight, Target } from '../core/player';
 import { mapRange } from '../core/linehistory';
+import { ReplayFile, locate } from '../core/replay';
 import { ChangeSet, GitCheckpoints, ResolvedRange } from '../task/checkpoints';
 import { ResolvedLocation, linesAt, resolveLocation, toUri } from './anchors';
 import { checkpointUri } from './changes';
 import { codeColumn } from './columns';
+import { ReplayEditor } from './replay';
 import { Spotlight } from './spotlight';
 
 /** A target, resolved to documents. */
@@ -21,6 +23,8 @@ export interface ShownTarget {
   /** The document a plain file/commit target shows, or a diff's new side. */
   uri: vscode.Uri;
   diff?: { range: ResolvedRange; left: vscode.Uri; right: vscode.Uri; status?: string; patch?: string; files: ChangeSet['files'] };
+  /** Set in a replay: the changed file, shown as it stands at this point. */
+  replay?: ReplayFile;
   label: string;
 }
 
@@ -44,10 +48,13 @@ export class Stage {
   problems: string[] = [];
   private shownKey?: string;
   private revealedKey?: string;
+  /** A block being typed (replays). */
+  writing?: Promise<void>;
 
   constructor(
     private readonly spotlight: Spotlight,
     private readonly checkpoints: () => GitCheckpoints | undefined,
+    private readonly replay: ReplayEditor,
     private readonly log: (m: string) => void,
   ) {}
 
@@ -72,6 +79,7 @@ export class Stage {
 
   async render(scene: Scene): Promise<void> {
     const token = ++this.token;
+    await this.replay.setWrites(scene.writes ?? []);
     const problems: string[] = [];
     let shown: ShownTarget | undefined;
     if (scene.target) {
@@ -88,7 +96,7 @@ export class Stage {
     if (scene.reveal) {
       const r = scene.reveal;
       const same = [...lit, ...(area ? [area] : [])].find((x) => x.h.anchor === r.anchor);
-      reveal = same?.loc ?? (await this.resolveAnchor(r.anchor, r.side, r.target).catch(() => undefined));
+      reveal = same ? same.loc : (await this.resolveAnchor(r.anchor, r.side, r.target).catch(() => undefined));
     }
     if (token !== this.token) {
       return;
@@ -138,6 +146,25 @@ export class Stage {
       this.revealedKey = rkey;
       await this.scrollTo(reveal);
     }
+  }
+
+  /** Type the block that turns `before` into `after`, then light it. */
+  write(before: Scene, after: Scene): Promise<void> {
+    const run = this.replay.begin();
+    const typing = (async () => {
+      await this.render({ target: after.target, highlights: [], writes: before.writes });
+      if (await this.replay.type(run, after.writes!)) {
+        await this.render(after);
+      }
+    })()
+      .catch((e) => this.log(`Typing failed: ${(e as Error).message}`))
+      .finally(() => {
+        if (this.writing === typing) {
+          this.writing = undefined;
+        }
+      });
+    this.writing = typing;
+    return typing;
   }
 
   /** Resolve what a narration line points at, inside the current target. */
@@ -215,18 +242,40 @@ export class Stage {
     if (t.commit) {
       return { key: `commit:${t.commit}:${t.path}`, target: t, path: t.path, uri: checkpointUri(t.commit, t.path), label: `${t.path} @ ${t.commit.slice(0, 7)}` };
     }
+    const file = this.replay.files?.get(t.path);
+    if (file) {
+      return { key: `replay:${t.path}`, target: t, path: t.path, uri: this.replay.uri(t.path), replay: file, label: t.path };
+    }
+    if (this.replay.version && !(await this.sameOnDisk(this.replay.version, t.path))) {
+      const uri = checkpointUri(this.replay.version, t.path);
+      return { key: uri.toString(), target: t, path: t.path, uri, label: t.path };
+    }
     return { key: `file:${t.path}`, target: t, path: t.path, uri: toUri(t.path), label: t.path };
+  }
+
+  /** A file outside the replayed change: is the one on disk still the replayed version's? */
+  private async sameOnDisk(version: string, path: string): Promise<boolean> {
+    const then = await this.checkpoints()?.show(version, path);
+    const now = await vscode.workspace.fs.readFile(toUri(path)).then((b) => Buffer.from(b).toString('utf8'), () => undefined);
+    return !then || then === now;
   }
 
   private async resolveHighlight(h: SceneHighlight, within?: vscode.Range): Promise<ResolvedHighlight> {
     try {
       const target = await this.resolveTarget(h.anchor.path && !h.target.diff ? { ...h.target, path: h.anchor.path } : h.target);
-      const side = h.side ?? 'new';
+      if (h.write !== undefined && target.replay) {
+        const { lines, error } = this.replay.written(h.write);
+        if (error) {
+          throw new Error(error);
+        }
+        return { h, loc: lines && linesAt(target.uri, target.path, lines) };
+      }
+      const side = h.side ?? (target.replay ? undefined : 'new');
       const loc = await this.anchorIn(h.anchor, side, target, within);
       let other: ResolvedLocation | undefined;
       if (target.diff) {
         const lines: [number, number] = [loc.range.start.line + 1, loc.range.end.line + 1];
-        const m = mapRange(target.diff.patch, side, lines);
+        const m = mapRange(target.diff.patch, side ?? 'new', lines);
         const otherSide = side === 'old' ? 'new' : 'old';
         const exists = !(otherSide === 'new' && target.diff.status === 'deleted') && !(otherSide === 'old' && target.diff.status === 'added');
         if (m.range && exists) {
@@ -246,11 +295,16 @@ export class Stage {
 
   private async resolveAnchor(a: Anchor, side: 'old' | 'new' | undefined, t: Target, within?: vscode.Range): Promise<ResolvedLocation> {
     const target = await this.resolveTarget(a.path && !t.diff ? { ...t, path: a.path } : t);
-    return this.anchorIn(a, side ?? 'new', target, within);
+    return this.anchorIn(a, side, target, within);
   }
 
-  private async anchorIn(a: Anchor, side: 'old' | 'new', target: ShownTarget, within?: vscode.Range): Promise<ResolvedLocation> {
+  private async anchorIn(a: Anchor, side: 'old' | 'new' | undefined, target: ShownTarget, within?: vscode.Range): Promise<ResolvedLocation> {
     const path = a.path ?? target.path;
+    if (target.replay) {
+      const lines = locate(target.replay, this.replay.applied, a, side, within && [within.start.line + 1, within.end.line + 1]);
+      return linesAt(target.uri, target.path, lines);
+    }
+    side ??= 'new';
     if (target.diff) {
       if (side === 'new' && target.diff.status === 'deleted') {
         throw new Error('the file is deleted in this change: use "side": "old"');

@@ -20,6 +20,8 @@ export type NotifyKind =
   | 'step_changed'
   | 'walkthrough_loaded'
   | 'walkthrough_finished'
+  /** Replays: the learner's review comments, sent together. */
+  | 'replay_review'
   /** Guided tasks: plan approval, decisions, step reviews, reverts, learner submissions. */
   | 'task';
 
@@ -33,6 +35,7 @@ export const DEFAULT_POLICY: NotifyPolicy = {
   step_changed: 'off',
   walkthrough_loaded: 'context',
   walkthrough_finished: 'wake',
+  replay_review: 'wake',
   task: 'wake',
 };
 
@@ -58,6 +61,8 @@ export function kindOf(ev: StampedEvent): NotifyKind {
     case 'step_reverted':
     case 'your_change_submitted':
       return 'task';
+    case 'replay_reviewed':
+      return 'replay_review';
     default:
       return ev.type;
   }
@@ -163,7 +168,30 @@ export function formatEvent(
       body = `The learner opened the walkthrough "${ev.title}"${ev.path ? ` (${ev.path})` : ''} in VS Code and linked it to this session.`;
       description = `Nautilus: opened "${truncate(ev.title, 40)}"`;
       break;
+    case 'replay_reviewed': {
+      const list = ev.comments.map((c, i) => {
+        const where = c.path ? `${c.path}${c.lines ? `:${c.lines[0]}-${c.lines[1]}` : ''}` : 'general';
+        const code = c.code ? `\n\`\`\`\n${c.code}\n\`\`\`` : '';
+        return `${i + 1}. ${where} (step "${c.step}")${code}\n> ${quote(c.text)}`;
+      });
+      body = [
+        `The user reviewed the replay "${ev.title}" and sent ${count(ev.comments.length, 'comment')}.`,
+        ...list,
+        ev.note ? `Overall note:\n> ${quote(ev.note)}` : '',
+        `Paths and line numbers refer to the replayed version (commit ${ev.version}), which is frozen; the files on disk may have moved on. Go through every comment: change the code where they ask for a change, and answer in chat where they ask a question or you disagree (say why). Touch nothing they didn't ask about.${ev.reasons === 'inferred' ? " You didn't write this code: if it isn't what is checked out now, ask before editing." : ''}`,
+        `Then summarise what you did per comment in chat. If the fixes are worth watching, offer a short replay of just them: ${tool('prepare_replay')} with diff "${ev.version}..worktree".`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      description = `Nautilus: replay review, ${count(ev.comments.length, 'comment')}`;
+      return { text: `${HEADER}\n\n${body}`, description, resume, kind };
+    }
     case 'walkthrough_finished':
+      if (ev.replay) {
+        body = `The user finished watching the replay "${ev.title}"${ev.replay.commentsSent ? ` (they sent ${count(ev.replay.commentsSent, 'review comment')})` : ' and sent no review comments'}. Finishing is not an approval to commit or merge. Acknowledge it in one short line and wait for them.`;
+        description = 'Nautilus: replay finished';
+        break;
+      }
       body = `The learner finished the walkthrough "${ev.title}". Briefly congratulate them in chat, mention any weak spots you noticed, and offer a follow-up (a deeper walkthrough, an exercise, or extending this one with ${tool('upsert_step')}).`;
       description = 'Nautilus: walkthrough finished';
       break;
@@ -234,6 +262,10 @@ const STEP_PROTOCOL = `One step at a time: ${tool('begin_step')} (optionally wit
 
 function quote(s: string): string {
   return s.trim().replace(/\n/g, '\n> ');
+}
+
+function count(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
 function truncate(s: string, n: number): string {

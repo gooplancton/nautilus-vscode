@@ -19,6 +19,7 @@ import {
   NormalizedWalkthrough,
   Quiz,
   Reached,
+  ReplayComment,
   WalkthroughValidationError,
   kindOf,
   parseCommands,
@@ -566,7 +567,8 @@ export class Session {
     const atMainEnd = !cur?.detour && this.mainPath().every((i) => i <= this._index);
     if (target === 'next' && atMainEnd) {
       if (origin === 'user') {
-        this.events.push({ type: 'walkthrough_finished', title: wt.title });
+        const replay = wt.replay && { commentsSent: (wt.replay.comments ?? []).filter((c) => c.sent).length };
+        this.events.push({ type: 'walkthrough_finished', title: wt.title, ...(replay && { replay }) });
       }
       this.emit('render');
       return cur!;
@@ -847,6 +849,73 @@ export class Session {
     return q;
   }
 
+  // --------------------------------------------------------------- replays
+
+  /** Comments not sent to the agent yet. */
+  get draftComments(): ReplayComment[] {
+    return (this.wt?.replay?.comments ?? []).filter((c) => !c.sent);
+  }
+
+  /** Comment on the replayed change; kept until the review is sent. */
+  addComment(c: Omit<ReplayComment, 'id' | 'sent'>): ReplayComment {
+    const replay = this.requireReplay();
+    if (!c.text.trim()) {
+      throw new WalkthroughValidationError('The comment is empty.');
+    }
+    const list = (replay.comments ??= []);
+    const id = `c${1 + Math.max(0, ...list.map((x) => Number(x.id.slice(1)) || 0))}`;
+    const comment: ReplayComment = { ...c, id, text: c.text.trim() };
+    list.push(comment);
+    this.progressed();
+    this.emit('render');
+    return comment;
+  }
+
+  /** Delete a comment that wasn't sent yet. */
+  removeComment(id: string): void {
+    const replay = this.requireReplay();
+    replay.comments = (replay.comments ?? []).filter((c) => c.id !== id || c.sent);
+    this.progressed();
+    this.emit('render');
+  }
+
+  /** Send every unsent comment to the agent, as one review. */
+  sendReview(note?: string): number {
+    const replay = this.requireReplay();
+    const drafts = this.draftComments;
+    if (!drafts.length && !note?.trim()) {
+      throw new WalkthroughValidationError('Nothing to send: add a comment or a note first.');
+    }
+    this.events.push({
+      type: 'replay_reviewed',
+      title: this.wt!.title,
+      version: replay.to,
+      reasons: replay.reasons,
+      comments: drafts.map(({ id, step, path, lines, code, text }) => ({
+        id,
+        stepId: step,
+        step: this.wt!.steps.find((s) => s.id === step)?.title ?? step,
+        path,
+        lines,
+        code,
+        text,
+      })),
+      note: note?.trim() || undefined,
+    });
+    drafts.forEach((c) => (c.sent = true));
+    this.progressed();
+    this.emit('render');
+    return drafts.length;
+  }
+
+  private requireReplay(): NonNullable<NormalizedWalkthrough['replay']> {
+    const replay = this.require().replay;
+    if (!replay) {
+      throw new WalkthroughValidationError('This walkthrough is not a replay.');
+    }
+    return replay;
+  }
+
   // ------------------------------------------------------------------ state
 
   /** Compact JSON-able state for the agent. */
@@ -878,6 +947,7 @@ export class Session {
         hidden: this.isHidden(i) || undefined,
       })),
       detours: this.detours(),
+      replay: wt.replay,
       task: wt.task && {
         brief: wt.task.brief,
         acceptance: wt.task.acceptance,

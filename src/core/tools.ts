@@ -19,6 +19,7 @@ import {
   parseWalkthrough,
   walkthroughJsonSchema,
 } from './schema';
+import type { Remaining, ReplayCheck } from './replay';
 import { Session } from './session';
 
 export interface McpHost {
@@ -41,6 +42,8 @@ export interface McpHost {
   extraState?(): Record<string, unknown>;
   /** Guided-task support; tasks are unavailable without it. */
   task?: TaskHost;
+  /** Replays of finished changes; unavailable without git. */
+  replay?: ReplayHost;
   /** Line history of a snippet (for writing history commands), oldest first. */
   snippetHistory?(at: Location): Promise<unknown>;
   /** Call hierarchy from the language server (for building traces). */
@@ -58,6 +61,19 @@ export interface TaskHost {
   diffBetween(from: string, to: string): Promise<{ files: ChangedFile[]; patch: string }>;
   /** Save the task walkthrough (choosing a file for a new task); returns the path. */
   saveTask(): Promise<string | undefined>;
+}
+
+/** Freezes changes and dry-runs replays of them (git in the extension). */
+export interface ReplayHost {
+  prepare(diff: string): Promise<PreparedReplay>;
+  check(wt: NormalizedWalkthrough): Promise<ReplayCheck>;
+}
+
+export interface PreparedReplay {
+  /** Goes into the walkthrough, with `reasons` added. */
+  replay: { from: string; to: string; label: string };
+  commits: { sha: string; subject: string; author: string }[];
+  files: (Pick<ChangedFile, 'path' | 'status' | 'added' | 'removed'> & { patch?: string })[];
 }
 
 export interface CallNode {
@@ -145,7 +161,9 @@ export function defineTools(host: McpHost): ToolDef[] {
         if (path) {
           await host.loadFromPath(path);
         } else if (walkthrough) {
-          s.load(parseWalkthrough(walkthrough), { origin: 'agent' });
+          const wt = parseWalkthrough(walkthrough);
+          await requireWorkingReplay(host, wt);
+          s.load(wt, { origin: 'agent' });
           if (savePath) {
             await host.save(savePath);
           }
@@ -155,7 +173,31 @@ export function defineTools(host: McpHost): ToolDef[] {
         if (startAt !== undefined) {
           s.goto(startAt, 'agent');
         }
-        return s.snapshot();
+        const notShown = await requireWorkingReplay(host, s.walkthrough!);
+        return {
+          ...(s.snapshot() as object),
+          ...(notShown?.length && {
+            notShown,
+            warning: 'No `write` covers these changes. The user is told so at the end of the replay. Add writes for whatever matters, and mention the rest (lockfiles, generated files) in a say.',
+          }),
+        };
+      },
+    },
+    {
+      name: 'prepare_replay',
+      description:
+        'Replays (watching a finished change being rebuilt block by block, with narration): freeze the change to replay and return its diff. Call it before writing a replay, then put the returned `replay` in the walkthrough and build the steps with `write` commands (see the nautilus-replay skill). The frozen version does not follow later edits, so the code can keep changing while the user watches.',
+      input: {
+        diff: z
+          .string()
+          .optional()
+          .describe('"worktree" (default: uncommitted changes, new files included), a commit ("abc123"), "A..B", "main...feature" (PR-style), or "main...worktree" (everything on this branch, committed or not).'),
+      },
+      run: async ({ diff }) => {
+        if (!host.replay) {
+          throw new Error('Replays need a git repository in the VS Code workspace.');
+        }
+        return host.replay.prepare(diff ?? 'worktree');
       },
     },
     {
@@ -448,7 +490,7 @@ export function defineTools(host: McpHost): ToolDef[] {
     {
       name: 'wait_for_event',
       description:
-        'Long-poll for learner activity: quiz_answered, exercise_submitted, user_question, step_changed, walkthrough_loaded, walkthrough_finished. Returns all queued events, or an empty list on timeout. While the learner is in a walkthrough, call this in a loop and react (grade_exercise, grade_quiz, answer_question, present, upsert_step). The panel shows the learner whether you are listening.',
+        'Long-poll for learner activity: quiz_answered, exercise_submitted, user_question, replay_reviewed (review comments on a replay), step_changed, walkthrough_loaded, walkthrough_finished. Returns all queued events, or an empty list on timeout. While the learner is in a walkthrough, call this in a loop and react (grade_exercise, grade_quiz, answer_question, present, upsert_step). The panel shows the learner whether you are listening.',
       input: {
         timeoutSeconds: z
           .number()
@@ -525,6 +567,21 @@ function requireTaskHost(host: McpHost): void {
   if (!host.task) {
     throw new Error('Guided tasks are not available here (they need a git repository in the VS Code workspace).');
   }
+}
+
+/** Refuse a replay whose blocks can't be found in its change; returns what it leaves out. */
+export async function requireWorkingReplay(host: Pick<McpHost, 'replay'>, wt: NormalizedWalkthrough): Promise<Remaining[] | undefined> {
+  if (!wt.replay) {
+    return undefined;
+  }
+  if (!host.replay) {
+    throw new Error('Replays need a git repository in the VS Code workspace.');
+  }
+  const { problems, notShown } = await host.replay.check(wt);
+  if (problems.length) {
+    throw new Error(`The replay was not loaded: some commands don't fit the change.\n${problems.join('\n')}`);
+  }
+  return notShown;
 }
 
 export type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };

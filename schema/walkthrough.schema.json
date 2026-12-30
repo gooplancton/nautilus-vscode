@@ -47,6 +47,90 @@
       "additionalProperties": false,
       "description": "How far the learner has got (managed by Nautilus). Earlier content stays revealed; later content is hidden."
     },
+    "replay": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{7,40}$",
+          "description": "Version before the change (from prepare_replay)."
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{7,40}$",
+          "description": "Version after the change (from prepare_replay)."
+        },
+        "label": {
+          "description": "What is replayed, e.g. \"uncommitted changes\" or \"main...feature\".",
+          "type": "string"
+        },
+        "reasons": {
+          "type": "string",
+          "enum": [
+            "author",
+            "inferred"
+          ],
+          "description": "author: you wrote this code in this session, so the reasons you give are the real ones. inferred: you did not; the reasons are read from the code and its history, and the panel says so."
+        },
+        "comments": {
+          "description": "The learner's review comments (managed by Nautilus).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "step": {
+                "type": "string",
+                "description": "Step id."
+              },
+              "path": {
+                "type": "string"
+              },
+              "lines": {
+                "description": "Lines of the replayed (finished) file.",
+                "type": "array",
+                "items": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "additionalItems": false,
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "code": {
+                "description": "The code commented on.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "sent": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "step",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "reasons"
+      ],
+      "additionalProperties": false,
+      "description": "Makes this walkthrough a replay: a finished change, rebuilt block by block with `write` commands."
+    },
     "task": {
       "description": "Present on guided-task walkthroughs (writing new code step by step).",
       "type": "object",
@@ -356,6 +440,70 @@
                   ],
                   "additionalProperties": false,
                   "description": "Change the area under discussion (kept bright, the rest dimmed) without reopening; drops the moving highlight."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "write": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Workspace-relative file, one of the changed files."
+                        },
+                        "match": {
+                          "description": "Literal text in the finished file (with side \"old\": in the file before the change). Alone, it covers the lines it is on.",
+                          "type": "string"
+                        },
+                        "endMatch": {
+                          "description": "Literal text after `match` where the block ends.",
+                          "type": "string"
+                        },
+                        "lines": {
+                          "description": "1-based inclusive lines of the finished file (with side \"old\": of the file before the change).",
+                          "type": "array",
+                          "items": [
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            }
+                          ],
+                          "additionalItems": false,
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        "side": {
+                          "description": "\"old\": remove these old lines, without writing anything new. Default \"new\".",
+                          "type": "string",
+                          "enum": [
+                            "old",
+                            "new"
+                          ]
+                        },
+                        "note": {
+                          "description": "Inline annotation on the block once it is written.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "path"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Replays only: type a block of the change into the editor. Names lines of the finished file; Nautilus types the changed lines among them from the real diff, and removes the old code they replace. Without match or lines: everything left in the file."
+                    }
+                  },
+                  "required": [
+                    "write"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Replays only: type a block of the change. The next says are spoken while it is being typed."
                 },
                 {
                   "type": "object",
@@ -1288,6 +1436,70 @@
                         ],
                         "additionalProperties": false,
                         "description": "Change the area under discussion (kept bright, the rest dimmed) without reopening; drops the moving highlight."
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "write": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Workspace-relative file, one of the changed files."
+                              },
+                              "match": {
+                                "description": "Literal text in the finished file (with side \"old\": in the file before the change). Alone, it covers the lines it is on.",
+                                "type": "string"
+                              },
+                              "endMatch": {
+                                "description": "Literal text after `match` where the block ends.",
+                                "type": "string"
+                              },
+                              "lines": {
+                                "description": "1-based inclusive lines of the finished file (with side \"old\": of the file before the change).",
+                                "type": "array",
+                                "items": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  }
+                                ],
+                                "additionalItems": false,
+                                "minItems": 2,
+                                "maxItems": 2
+                              },
+                              "side": {
+                                "description": "\"old\": remove these old lines, without writing anything new. Default \"new\".",
+                                "type": "string",
+                                "enum": [
+                                  "old",
+                                  "new"
+                                ]
+                              },
+                              "note": {
+                                "description": "Inline annotation on the block once it is written.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "path"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Replays only: type a block of the change into the editor. Names lines of the finished file; Nautilus types the changed lines among them from the real diff, and removes the old code they replace. Without match or lines: everything left in the file."
+                          }
+                        },
+                        "required": [
+                          "write"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Replays only: type a block of the change. The next says are spoken while it is being typed."
                       },
                       {
                         "type": "object",

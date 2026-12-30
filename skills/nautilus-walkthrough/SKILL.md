@@ -161,6 +161,8 @@ Keep focused ranges small: under ~40 lines, and ideally what fits on screen.
 
 ### PR walkthroughs
 
+If the user wants to watch a change being written, block by block, make a replay instead (nautilus-replay skill). A walkthrough suits changes that are best explained around existing code.
+
 Walk through a PR in the **order of understanding**, not file by file and not in diff order. Each step should only need what earlier steps explained:
 
 1. **Main purpose**: what problem the PR solves and the shape of the solution, with a short diagram if it touches several modules.

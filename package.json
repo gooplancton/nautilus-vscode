@@ -2,7 +2,7 @@
   "name": "nautilus-walkthroughs",
   "displayName": "Nautilus — Interactive Code Walkthroughs",
   "description": "Agent-authored, interactive walkthroughs of your codebase: spotlight, narration, quizzes and exercises. Agents can drive and edit them live over MCP.",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "publisher": "nautilus",
   "repository": {
     "type": "git",
@@ -86,6 +86,12 @@
         "command": "nautilus.askAboutSelection",
         "title": "Ask Agent About Selection",
         "category": "Nautilus"
+      },
+      {
+        "command": "nautilus.commentOnSelection",
+        "title": "Comment on Selected Code (Replay)",
+        "category": "Nautilus",
+        "enablement": "nautilus.active && resourceScheme == nautilus-replay"
       },
       {
         "command": "nautilus.copyTutorPrompt",
@@ -192,6 +198,11 @@
           "command": "nautilus.askAboutSelection",
           "when": "editorHasSelection",
           "group": "navigation@99"
+        },
+        {
+          "command": "nautilus.commentOnSelection",
+          "when": "editorHasSelection && resourceScheme == nautilus-replay",
+          "group": "navigation@98"
         }
       ],
       "view/title": [
@@ -443,6 +454,15 @@
                 "off"
               ],
               "description": "Learner finished the walkthrough."
+            },
+            "replay_review": {
+              "type": "string",
+              "enum": [
+                "wake",
+                "context",
+                "off"
+              ],
+              "description": "Review comments on a replay, sent together."
             }
           },
           "default": {
@@ -452,7 +472,8 @@
             "user_question": "wake",
             "step_changed": "off",
             "walkthrough_loaded": "context",
-            "walkthrough_finished": "wake"
+            "walkthrough_finished": "wake",
+            "replay_review": "wake"
           }
         },
         "nautilus.narration.followCode": {
@@ -469,6 +490,13 @@
             "No moving highlight"
           ],
           "description": "A second highlight inside the spotlight that follows the narration line by line."
+        },
+        "nautilus.replay.typingSpeed": {
+          "type": "number",
+          "default": 140,
+          "minimum": 0,
+          "maximum": 2000,
+          "markdownDescription": "Replays: how fast code is typed, in characters per second. Long blocks are sped up so that none takes more than 12 seconds. `0` shows each block at once."
         },
         "nautilus.player.location": {
           "type": "string",

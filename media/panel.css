@@ -376,3 +376,15 @@ button.toggle.off { opacity: 0.75; }
   font-size: 1.05em;
 }
 .caption-line[hidden] { display: none; }
+
+/* Replays */
+.t-write { margin: 8px 0 2px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.t-write .chip .plus, .t-write .chip .minus { font-variant-numeric: tabular-nums; }
+.t-write .error, .comment-box { flex-basis: 100%; }
+.replay-inferred { margin: 6px 0; padding: 6px 8px; border-radius: 4px; background: var(--vscode-editorWidget-background, #2b2b2b); border-left: 3px solid var(--vscode-editorInfo-foreground, #3794ff); }
+.review { border-top: 1px solid var(--vscode-panel-border, #8883); margin-top: 14px; padding-top: 8px; }
+.review .comment { margin: 6px 0; }
+.review .comment .row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.review .comment.sent { opacity: 0.7; }
+.comment-text { white-space: pre-wrap; }
+.review .link-btn { overflow-wrap: anywhere; text-align: left; }

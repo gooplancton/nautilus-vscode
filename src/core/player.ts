@@ -5,6 +5,8 @@
  *  - Scene commands (open, highlight, clear, scroll) fold into a Scene: pure
  *    data that the VS Code side renders. Seeking replays the fold, so going
  *    back never needs to undo anything.
+ *  - `write` (replays) is typed while the says after it are spoken; anything
+ *    else waits for it to finish.
  *  - Pauses and interactive commands split a step into beats: Next plays the
  *    next beat, Back the previous one.
  *
@@ -23,6 +25,8 @@ import {
   OpenCommand,
   SayCommand,
   TraceCommand,
+  Write,
+  WriteCommand,
   kindOf,
 } from './schema';
 import { sayToSpeech, splitSentences } from './speech';
@@ -202,6 +206,8 @@ export interface SceneHighlight {
   note?: string;
   /** The target it was made in (path and diff side default to it). */
   target: Target;
+  /** Lights what this write (index in `Scene.writes`) typed, instead of the anchor. */
+  write?: number;
 }
 
 /** The area under discussion: kept bright while highlights move inside it. */
@@ -220,11 +226,16 @@ export interface Scene {
   highlights: SceneHighlight[];
   /** What to scroll to (undefined: the top of the target). */
   reveal?: { anchor: Anchor; side?: 'old' | 'new'; target: Target };
+  /** Replays: every block written so far, earlier steps included. */
+  writes?: Write[];
 }
 
 export const SCENE_KINDS: ReadonlySet<CommandKind> = new Set(['open', 'spotlight', 'highlight', 'clear', 'scroll']);
 
-export const emptyScene = (): Scene => ({ highlights: [] });
+/** Commands that change the scene (a `write` does too, but takes time to type). */
+const changesScene = (kind: CommandKind) => kind === 'write' || SCENE_KINDS.has(kind);
+
+export const emptyScene = (writes?: Write[]): Scene => ({ highlights: [], ...(writes && { writes }) });
 
 const ANCHOR_KEYS = ['symbol', 'match', 'endMatch', 'lines'] as const;
 const hasAnchor = (a: object) => ANCHOR_KEYS.some((k) => (a as Record<string, unknown>)[k] !== undefined);
@@ -239,7 +250,15 @@ export function applyScene(scene: Scene, cmd: Command): Scene {
     const anchor: Anchor = { path: o.path, symbol: o.symbol, match: o.match, endMatch: o.endMatch, lines: o.lines };
     const highlights = scene.highlights.filter((h) => h.id);
     const area = anchored ? { anchor, note: o.note, target } : undefined;
-    return { target, dim: o.dim ?? (anchored ? 0.3 : undefined), area, highlights, reveal: anchored ? { anchor, target } : undefined };
+    return { ...(scene.writes && { writes: scene.writes }), target, dim: o.dim ?? (anchored ? 0.3 : undefined), area, highlights, reveal: anchored ? { anchor, target } : undefined };
+  }
+  if (kind === 'write') {
+    const w = (cmd as WriteCommand).write;
+    const writes = [...(scene.writes ?? []), w];
+    const target: Target = { path: w.path };
+    const anchor: Anchor = { path: w.path };
+    const written: SceneHighlight = { anchor, color: 'added', note: w.note, target, write: writes.length - 1 };
+    return { target, highlights: [...scene.highlights.filter((h) => h.id), written], reveal: { anchor, target }, writes };
   }
   if (kind === 'spotlight') {
     const { side, note, dim, ...anchor } = (cmd as Extract<Command, { spotlight: unknown }>).spotlight;
@@ -272,10 +291,10 @@ export function applyScene(scene: Scene, cmd: Command): Scene {
   return scene;
 }
 
-export function sceneAt(list: Expanded[], k: number): Scene {
-  let scene = emptyScene();
+export function sceneAt(list: Expanded[], k: number, before?: Write[]): Scene {
+  let scene = emptyScene(before);
   for (const e of list.slice(0, k)) {
-    if (SCENE_KINDS.has(e.kind)) {
+    if (changesScene(e.kind)) {
       scene = applyScene(scene, e.cmd);
     }
   }
@@ -313,6 +332,9 @@ export interface Effects {
   scene(scene: Scene): Promise<void>;
   /** Speak a sentence (or wait a reading delay); resolves when done or stopped. `index` is its position in the list. */
   say(cmd: SayCommand, index: number): Promise<void>;
+  /** Type a block (replays); resolves when done or stopped. Never rejects. */
+  write(before: Scene, after: Scene): Promise<void>;
+  /** Stop speaking, waiting and typing. */
   stopSpeech(): void;
   wait(ms: number): Promise<void>;
   /** Position, revealed count or playing state changed (re-render the panel). */
@@ -332,15 +354,23 @@ export class Player {
   speakingAt?: number;
   private run = 0;
   private starts: number[] = [0];
+  /** Replays: what earlier steps wrote. */
+  private before?: Write[];
 
   constructor(private readonly fx: Effects) {}
 
-  load(list: Expanded[], revealed: number): void {
+  load(list: Expanded[], revealed: number, before?: Write[]): void {
     this.stop();
+    this.before = before;
     this.list = list;
     this.starts = beatStarts(list);
     this.position = 0;
     this.revealed = Math.min(revealed, list.length);
+  }
+
+  /** The scene at the current position. */
+  get scene(): Scene {
+    return sceneAt(this.list, this.position, this.before);
   }
 
   get length(): number {
@@ -390,7 +420,7 @@ export class Player {
     const token = this.run;
     this.position = Math.max(0, Math.min(k, this.list.length));
     this.revealed = Math.max(this.revealed, this.position);
-    await this.fx.scene(sceneAt(this.list, this.position));
+    await this.fx.scene(this.scene);
     if (token !== this.run) {
       return;
     }
@@ -406,12 +436,26 @@ export class Player {
     const token = ++this.run;
     this.playing = true;
     this.fx.changed();
-    let scene = sceneAt(this.list, this.position);
+    let scene = this.scene;
+    let typing: Promise<void> | undefined;
     // The editor may show something else (an aside): put this step's scene back.
     await this.fx.scene(scene);
     try {
       while (this.position < this.list.length && token === this.run) {
         const e = this.list[this.position];
+        if (typing && e.kind !== 'say' && e.kind !== 'wait') {
+          await typing;
+          typing = undefined;
+          continue; // still our run?
+        }
+        if (e.kind === 'write') {
+          const before = scene;
+          scene = applyScene(scene, e.cmd);
+          this.advance();
+          this.fx.changed();
+          typing = this.fx.write(before, scene);
+          continue;
+        }
         if (SCENE_KINDS.has(e.kind)) {
           // Fold consecutive scene commands into one render.
           while (this.position < this.list.length && SCENE_KINDS.has(this.list[this.position].kind)) {
@@ -435,6 +479,9 @@ export class Player {
         }
         if (e.kind === 'wait') {
           await this.fx.wait((e.cmd as { wait: number }).wait);
+          if (token !== this.run) {
+            return;
+          }
           this.advance();
           continue;
         }
@@ -443,6 +490,7 @@ export class Player {
           return; // the beat ends here
         }
       }
+      await typing;
     } finally {
       if (token === this.run) {
         this.playing = false;
@@ -528,7 +576,7 @@ export function lintWalkthrough(wt: NormalizedWalkthrough): string[] {
     step.do.forEach((c, i) => {
       const kind = kindOf(c);
       const at = `Step "${step.id}", command ${i + 1}`;
-      if (kind === 'open' || kind === 'trace' || kind === 'history') {
+      if (kind === 'open' || kind === 'trace' || kind === 'history' || kind === 'write') {
         opened = true;
       }
       if (kind === 'say') {

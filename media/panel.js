@@ -44,12 +44,21 @@
     lastModel = m;
     const stepKey = m.loaded ? `${m.title}#${m.step?.id}` : '';
     const scroll = window.scrollY;
+    if (stepKey !== lastStepKey) commenting = undefined;
+    // Rendering replaces every element: keep the learner typing where they were.
+    const typing = document.activeElement instanceof HTMLTextAreaElement ? document.activeElement : null;
+    const caret = typing?.dataset.key && { key: typing.dataset.key, start: typing.selectionStart, end: typing.selectionEnd };
     app.replaceChildren(m.elsewhere ? elsewhereView() : m.loaded ? walkthroughView(m) : emptyView(m));
     if (stepKey !== lastStepKey) {
       window.scrollTo(0, 0);
       lastStepKey = stepKey;
     } else {
       window.scrollTo(0, scroll);
+    }
+    const again = caret && /** @type {HTMLTextAreaElement | null} */ (document.querySelector(`textarea[data-key="${caret.key}"]`));
+    if (again) {
+      again.focus({ preventScroll: true });
+      again.setSelectionRange(caret.start, caret.end);
     }
   }
 
@@ -149,7 +158,7 @@
       h(
         'div',
         { class: 'row' },
-        h('span', { class: 'wt-title', title: m.file ?? '' }, m.task ? h('span', { class: 'task-tag' }, 'Task') : null, m.title),
+        h('span', { class: 'wt-title', title: m.file ?? '' }, m.task ? h('span', { class: 'task-tag' }, 'Task') : m.replay ? h('span', { class: 'task-tag', title: m.replay.label ?? '' }, 'Replay') : null, m.title),
         dockButton(),
         h('button', { class: 'icon', title: 'Close walkthrough', onclick: () => post({ kind: 'close' }) }, '✕'),
       ),
@@ -212,6 +221,9 @@
             m.spotlightOff ? '◯' : '◉',
           )
         : null,
+      m.replay
+        ? h('button', { class: 'secondary', title: 'Stop and comment on the block you just saw', onclick: () => startComment(lastWritten(m)) }, '💬')
+        : null,
       h(
         'button',
         {
@@ -233,11 +245,15 @@
       m.parts?.isPartStart ? partBanner(m.parts) : null,
       h('h2', { class: `step-title ${d ? 'in-detour' : ''}` }, step.title),
       m.mainIndex === 0 && !d && m.description ? md(m.description, 'md description') : null,
+      m.mainIndex === 0 && !d && m.replay?.inferred
+        ? h('div', { class: 'replay-inferred small' }, 'ⓘ The narrator didn’t write this code: the reasons are inferred from the code and its history.')
+        : null,
       transcriptView(step, m),
       step.task ? taskView(step, m) : null,
       d && !d.kept && d.position === d.count ? keepView(d) : null,
       nav,
       m.ttsStatus ? h('div', { class: 'muted small tts-status' }, `🔊 ${m.ttsStatus}`) : null,
+      m.replay ? reviewView(m) : null,
       offersView(m),
       discussionView(step, m),
     );
@@ -420,6 +436,8 @@
           ),
           it.noteHtml ? h('span', { class: 'note', html: it.noteHtml }) : null,
         );
+      case 'write':
+        return writeView(it);
       case 'pause':
         return h('hr', { class: 't-pause' });
       case 'markdown':
@@ -442,6 +460,128 @@
       default:
         return null;
     }
+  }
+
+  // ------------------------------------------------------------- replays
+
+  /** Transcript row being commented on ('step': the whole step). */
+  let commenting = /** @type {number | 'step' | undefined} */ (undefined);
+
+  function startComment(at) {
+    commenting = at;
+    post({ kind: 'stopToComment' });
+    rerender();
+    const box = /** @type {HTMLTextAreaElement | null} */ (document.querySelector('textarea[data-key="comment"]'));
+    box?.scrollIntoView({ block: 'nearest' });
+    box?.focus({ preventScroll: true });
+  }
+
+  const lastWritten = (m) => m.step.transcript.filter((it) => it.type === 'write' && !it.error && it.i < m.play.position).at(-1)?.i ?? 'step';
+
+  /** A block that was typed: where, how much, and a way to comment on it. */
+  function writeView(it) {
+    return h(
+      'div',
+      { class: 't-write' },
+      h(
+        'button',
+        { class: 'chip', title: 'Watch this again', onclick: () => post({ kind: 'seek', i: it.i }) },
+        `✎ ${it.label} `,
+        it.added ? h('span', { class: 'plus' }, `+${it.added}`) : null,
+        it.added && it.removed ? ' ' : null,
+        it.removed ? h('span', { class: 'minus' }, `−${it.removed}`) : null,
+      ),
+      it.error ? h('div', { class: 'error small' }, `✖ ${it.error}`) : h('button', { class: 'icon', title: 'Comment on this block', onclick: () => startComment(it.i) }, '💬'),
+      it.noteHtml ? h('span', { class: 'note', html: it.noteHtml }) : null,
+      commenting === it.i ? commentBox(it.label) : null,
+    );
+  }
+
+  function commentBox(where) {
+    const ta = h('textarea', {
+      rows: 3,
+      'data-key': 'comment',
+      placeholder: `Comment on ${where}… (your agent gets all comments when you send the review)`,
+      value: drafts.comment ?? '',
+      oninput: (e) => { drafts.comment = e.target.value; saveDrafts(); },
+      onkeydown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) add(); },
+    });
+    function add() {
+      const text = /** @type {HTMLTextAreaElement} */ (ta).value.trim();
+      if (!text) return;
+      post({ kind: 'comment', text, ...(typeof commenting === 'number' && { i: commenting }) });
+      close();
+    }
+    function close() {
+      commenting = undefined;
+      delete drafts.comment;
+      saveDrafts();
+      rerender();
+    }
+    return h('div', { class: 'comment-box' }, ta, h('div', { class: 'actions' }, h('button', { onclick: add }, 'Add comment'), h('button', { class: 'secondary', onclick: close }, 'Cancel')));
+  }
+
+  /** The learner's comments, sent together; and what the replay left out. */
+  function reviewView(m) {
+    const { comments, notShown, atEnd } = m.replay;
+    const open = comments.filter((c) => !c.sent);
+    const sent = comments.length - open.length;
+    const parts = [];
+    if (commenting === 'step') parts.push(commentBox('this step'));
+    if (notShown.length) {
+      parts.push(
+        h('div', { class: 'block-label' }, 'Not shown in this replay'),
+        notShown.map((f) =>
+          h(
+            'button',
+            { class: `change-file ${f.status}`, title: 'Open diff', onclick: () => post({ kind: 'openReplayDiff', path: f.path }) },
+            h('span', { class: 'change-path' }, `${f.status === 'added' ? '+ ' : f.status === 'deleted' ? '− ' : ''}${f.path}`),
+            h('span', { class: 'change-stat' }, f.binary ? 'binary' : [h('span', { class: 'plus' }, `+${f.added}`), ' ', h('span', { class: 'minus' }, `−${f.removed}`)]),
+          ),
+        ),
+      );
+    }
+    if (comments.length) {
+      parts.push(
+        h('div', { class: 'block-label' }, 'Your review'),
+        comments.map((c) =>
+          h(
+            'div',
+            { class: `comment from-you ${c.sent ? 'sent' : ''}` },
+            h('div', { class: 'row' }, h('button', { class: 'link-btn small', title: 'Show this code', onclick: () => post({ kind: 'showComment', id: c.id }) }, c.where), c.sent ? h('span', { class: 'muted small' }, 'sent') : h('button', { class: 'icon', title: 'Delete comment', onclick: () => post({ kind: 'removeComment', id: c.id }) }, '✕')),
+            h('div', { class: 'comment-text' }, c.text),
+          ),
+        ),
+      );
+    }
+    if (open.length) {
+      const note = h('textarea', {
+        rows: 2,
+        'data-key': 'review-note',
+        placeholder: 'Overall note (optional)…',
+        value: drafts['review-note'] ?? '',
+        oninput: (e) => { drafts['review-note'] = e.target.value; saveDrafts(); },
+      });
+      parts.push(
+        atEnd ? note : null,
+        h(
+          'div',
+          { class: 'actions' },
+          h('button', { class: atEnd ? '' : 'secondary', onclick: () => {
+            const text = /** @type {HTMLTextAreaElement} */ (note).value.trim();
+            delete drafts['review-note'];
+            saveDrafts();
+            post({ kind: 'sendReview', note: text || undefined });
+          } }, `Send review (${open.length})`),
+          atEnd ? null : h('span', { class: 'muted small' }, 'or keep watching and send them at the end'),
+        ),
+      );
+    } else if (sent && !agentConnected(m)) {
+      parts.push(
+        h('div', { class: 'muted small' }, 'Your agent is not listening right now. ', h('button', { class: 'link-btn', onclick: () => post({ kind: 'copyReviewPrompt' }) }, 'Copy a prompt'), ' to paste into your agent.'),
+      );
+    }
+    return parts.length ? h('section', { class: 'review' }, parts) : null;
   }
 
   // --------------------------------------------------------------- parts
@@ -894,6 +1034,7 @@
     const key = 'ask';
     const ta = h('textarea', {
       rows: 2,
+      'data-key': 'ask',
       placeholder: agentConnected(m) ? 'Ask your agent about this step…' : 'Ask a question (your agent picks it up when it connects)…',
       value: drafts[key] ?? '',
       oninput: (e) => { drafts[key] = e.target.value; saveDrafts(); },

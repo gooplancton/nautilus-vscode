@@ -101,6 +101,20 @@ export const SpotlightSchema = AnchorSchema.extend({
 export const FocusSchema = AnchorSchema.extend({ side }).describe('Code highlighted only while this sentence is spoken.');
 export type Focus = z.infer<typeof FocusSchema>;
 
+export const WriteSchema = z
+  .strictObject({
+    path: z.string().min(1).describe('Workspace-relative file, one of the changed files.'),
+    match: z.string().optional().describe('Literal text in the finished file (with side "old": in the file before the change). Alone, it covers the lines it is on.'),
+    endMatch: z.string().optional().describe('Literal text after `match` where the block ends.'),
+    lines: z.tuple([z.number().int().min(1), z.number().int().min(1)]).optional().describe('1-based inclusive lines of the finished file (with side "old": of the file before the change).'),
+    side: z.enum(SIDES).optional().describe('"old": remove these old lines, without writing anything new. Default "new".'),
+    note: z.string().optional().describe('Inline annotation on the block once it is written.'),
+  })
+  .describe(
+    'Replays only: type a block of the change into the editor. Names lines of the finished file; Nautilus types the changed lines among them from the real diff, and removes the old code they replace. Without match or lines: everything left in the file.',
+  );
+export type Write = z.infer<typeof WriteSchema>;
+
 // ------------------------------------------------------------- content
 
 export const QuizSchema = z
@@ -227,6 +241,10 @@ export const COMMAND_SCHEMAS = {
     .object({ spotlight: SpotlightSchema })
     .strict()
     .describe('Change the area under discussion (kept bright, the rest dimmed) without reopening; drops the moving highlight.'),
+  write: z
+    .object({ write: WriteSchema })
+    .strict()
+    .describe('Replays only: type a block of the change. The next says are spoken while it is being typed.'),
   clear: z
     .object({ clear: z.union([z.literal(true), z.string()]).describe('true: every highlight and the dimming; a string: the highlight with that id.') })
     .strict()
@@ -262,6 +280,7 @@ export type OpenCommand = Cmd<'open'>;
 export type HighlightCommand = Cmd<'highlight'>;
 export type SpotlightCommand = Cmd<'spotlight'>;
 export type SayCommand = Cmd<'say'>;
+export type WriteCommand = Cmd<'write'>;
 export type QuizCommand = Cmd<'quiz'>;
 export type ExerciseCommand = Cmd<'exercise'>;
 export type DecisionCommand = Cmd<'decision'>;
@@ -379,6 +398,30 @@ export const ReachedSchema = z
 
 export type Reached = z.infer<typeof ReachedSchema>;
 
+export const ReplayCommentSchema = z.object({
+  id: z.string(),
+  step: z.string().describe('Step id.'),
+  path: z.string().optional(),
+  lines: z.tuple([z.number(), z.number()]).optional().describe('Lines of the replayed (finished) file.'),
+  code: z.string().optional().describe('The code commented on.'),
+  text: z.string(),
+  sent: z.boolean().optional(),
+});
+
+export type ReplayComment = z.infer<typeof ReplayCommentSchema>;
+
+export const ReplaySchema = z
+  .object({
+    from: HASH.describe('Version before the change (from prepare_replay).'),
+    to: HASH.describe('Version after the change (from prepare_replay).'),
+    label: z.string().optional().describe('What is replayed, e.g. "uncommitted changes" or "main...feature".'),
+    reasons: z
+      .enum(['author', 'inferred'])
+      .describe('author: you wrote this code in this session, so the reasons you give are the real ones. inferred: you did not; the reasons are read from the code and its history, and the panel says so.'),
+    comments: z.array(ReplayCommentSchema).optional().describe("The learner's review comments (managed by Nautilus)."),
+  })
+  .describe('Makes this walkthrough a replay: a finished change, rebuilt block by block with `write` commands.');
+
 export const WalkthroughSchema = z
   .object({
     $schema: z.string().optional(),
@@ -390,6 +433,7 @@ export const WalkthroughSchema = z
     ),
     branch: z.string().optional().describe('Branch the commit was on when written, for display ("written on main").'),
     reached: ReachedSchema.optional(),
+    replay: ReplaySchema.optional(),
     task: z
       .object({
         brief: z.string().describe('The task, as given (Markdown).'),
@@ -485,6 +529,9 @@ export function parseWalkthrough(input: unknown): NormalizedWalkthrough {
     fail(errors, result.error);
   }
   const wt = result.data as Walkthrough;
+  if (!wt.replay && wt.steps.some((s) => s.do.some((c) => kindOf(c) === 'write'))) {
+    throw new WalkthroughValidationError('`write` only works in a replay: call prepare_replay and put the `replay` it returns in the walkthrough.');
+  }
   const seen = new Set<string>();
   return { ...wt, steps: wt.steps.map((s) => ({ ...s, id: uniqueStepId(s.id, seen) })) };
 }

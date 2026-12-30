@@ -16,6 +16,7 @@ function fake(opts: { manual?: boolean } = {}) {
       said.push(i);
       return opts.manual ? new Promise<void>((r) => (release = r)) : Promise.resolve();
     },
+    write: async () => {},
     stopSpeech: () => release?.(),
     wait: async () => {},
     changed: () => {},

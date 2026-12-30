@@ -39,6 +39,14 @@ export type PanelMessage =
   | { kind: 'revertStep'; comment?: string }
   | { kind: 'openDiff'; stepId: string; path: string }
   | { kind: 'copyPr' }
+  /** Replays: stop playing to write a comment; comment on a transcript row (none: the whole step); send them all. */
+  | { kind: 'stopToComment' }
+  | { kind: 'comment'; i?: number; text: string }
+  | { kind: 'removeComment'; id: string }
+  | { kind: 'showComment'; id: string }
+  | { kind: 'sendReview'; note?: string }
+  | { kind: 'copyReviewPrompt' }
+  | { kind: 'openReplayDiff'; path: string }
   | { kind: 'toggleSpotlight' }
   | { kind: 'diagramNode'; block: number; node: string }
   | { kind: 'checkoutPin' }

@@ -230,3 +230,63 @@ test('panel: transcript reveals as it plays; chips and sentences seek; discussio
     await browser.close();
   }
 });
+
+test('panel: replay blocks, comments that survive re-renders, review, uncovered changes', { skip: !chromium && 'Playwright not installed' }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e: Error) => errors.push(String(e)));
+    await page.setContent(html());
+    const show = async (m: unknown) => {
+      await page.evaluate((x: unknown) => window.postMessage({ kind: 'model', model: x }, '*'), m);
+      await page.waitForTimeout(50);
+    };
+    const sent = () => page.evaluate(() => (window as any).sent.splice(0));
+    const step = {
+      id: 'loop',
+      title: 'Loop',
+      discussion: [],
+      transcript: [
+        { type: 'write', i: 0, label: 'src/up.ts:4-9', added: 6, removed: 2 },
+        { type: 'say', i: 1, html: 'A loop.' },
+        { type: 'write', i: 2, label: 'src/zz.ts', added: 0, removed: 0, error: 'nothing left' },
+      ],
+    };
+    const replay = { inferred: true, label: 'main...feat', atEnd: false, comments: [], notShown: [] };
+    const base = { parts: undefined, step, play: { playing: true, position: 2, beat: 0, beats: 1, next: 'Skip ›' } };
+    await show(model({ ...base, mainIndex: 0, replay }));
+    assert.match((await page.textContent('.replay-inferred')) ?? '', /inferred/);
+    assert.match((await page.textContent('.t-write .chip')) ?? '', /up\.ts:4-9 \+6 −2/);
+    assert.match((await page.textContent('.t-write .error')) ?? '', /nothing left/);
+    assert.equal(await page.locator('.review').count(), 0);
+    await sent();
+
+    // Commenting stops playback, targets the last block, and a re-render doesn't interrupt typing.
+    await page.click('nav button:text-is("💬")');
+    assert.deepEqual(await sent(), [{ kind: 'stopToComment' }]);
+    await page.keyboard.type('Why no');
+    await show(model({ ...base, replay }));
+    await page.keyboard.type(' jitter?');
+    await page.click('button:text-is("Add comment")');
+    assert.deepEqual(await sent(), [{ kind: 'comment', text: 'Why no jitter?', i: 0 }]);
+    assert.equal(await page.locator('.comment-box').count(), 0);
+
+    // At the end: what wasn't shown, the comments, and sending them.
+    const comments = [{ id: 'c1', where: 'src/up.ts:4-9', text: 'Why no jitter?', sent: false }, { id: 'c0', where: 'Loop', text: 'old', sent: true }];
+    const notShown = [{ path: 'package-lock.json', status: 'modified', added: 40, removed: 3 }];
+    await show(model({ ...base, replay: { ...replay, atEnd: true, comments, notShown } }));
+    await page.click('.review .change-file');
+    await page.click('.review .link-btn >> nth=0');
+    assert.equal(await page.locator('.review button[title="Delete comment"]').count(), 1, 'sent comments stay');
+    await page.fill('textarea[data-key="review-note"]', 'Good');
+    await page.click('button:text-is("Send review (1)")');
+    assert.deepEqual(await sent(), [{ kind: 'openReplayDiff', path: 'package-lock.json' }, { kind: 'showComment', id: 'c1' }, { kind: 'sendReview', note: 'Good' }]);
+    // An ordinary walkthrough has none of this.
+    await show(model({ parts: undefined }));
+    assert.equal(await page.locator('nav button:text-is("💬")').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});

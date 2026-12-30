@@ -29,6 +29,7 @@ A step is a list of **commands** played in order, so the code moves with the voi
 | `highlight` | Lights up lines inside the area in one of five theme-aware colors (`focus`, `added`, `removed`, `warning`, `info`), with an optional inline note. In a diff, on the `old` or `new` side, with the matching lines lit on the other side. The unnamed highlight moves with the narration while the area stays; named ones (`id`) stay until `clear`. |
 | `clear`, `scroll` | Remove highlights; scroll without highlighting. |
 | `say` | **One or two sentences read aloud**, added to the transcript as subtitles. `say` is what the voice pronounces ("the Order Service A-P-I"), `show` the subtitle ("the `OrderServiceAPI`"). `at` highlights a spot only while the sentence is spoken; `nodes` emphasizes diagram nodes. |
+| `write` | In a [replay](#replays-watch-a-finished-change-being-built): types a block of the change into the editor, while the next sentences are spoken. |
 | `pause` | Waits for **Next** (with an optional button label). |
 | `quiz` | `single` / `multiple` choice (graded instantly, with per-option explanations) or `free` text (graded by your agent). |
 | `exercise` | You edit real code and submit; the extension diffs your changes against a snapshot and the agent reviews them. Progressive hints, hidden rubric, revealable solution. |
@@ -61,7 +62,7 @@ For development, open this folder in VS Code and press **F5** ("Run Nautilus").
 
 ### 2. Give your agent the skill
 
-Run **Nautilus: Install Agent Skills into Workspace** in the target repo, pick `.opencode/skills`, and choose the skills: `nautilus-walkthrough` (learning walkthroughs and tutoring) and `nautilus-guided-task` (guided tasks, read by your planning agent) (opencode also reads `.claude/skills` and `.agents/skills`). Or copy [`skills/nautilus-walkthrough/SKILL.md`](skills/nautilus-walkthrough/SKILL.md) to `~/.config/opencode/skills/nautilus-walkthrough/SKILL.md` to get it in every project.
+Run **Nautilus: Install Agent Skills into Workspace** in the target repo, pick `.opencode/skills`, and choose the skills: `nautilus-walkthrough` (learning walkthroughs and tutoring), `nautilus-guided-task` (guided tasks, read by your planning agent) and `nautilus-replay` (replays of finished changes) (opencode also reads `.claude/skills` and `.agents/skills`). Or copy [`skills/nautilus-walkthrough/SKILL.md`](skills/nautilus-walkthrough/SKILL.md) to `~/.config/opencode/skills/nautilus-walkthrough/SKILL.md` to get it in every project.
 
 Then ask: *"Make me a walkthrough of how a request flows through the API layer."*
 
@@ -125,6 +126,7 @@ A walkthrough is tied to an **opencode session**, and the two drive each other:
   | free-text answer to grade | `wake` |
   | question typed in the panel | `wake` |
   | walkthrough finished | `wake` |
+  | review comments on a replay (`replay_review`) | `wake` |
   | multiple-choice result | `context` (in the agent's inbox for its next turn, with no extra run) |
   | walkthrough opened | `context` |
   | step changes | `off` |
@@ -161,6 +163,20 @@ Details:
 - Decisions, questions and detours work inside tasks as everywhere else.
 - **Who drives:** a read-only planning agent can propose the plan. After you approve, building needs an agent that can edit files: the planner tells you to switch (e.g. to `build`) and say "continue the guided task".
 - Requires a git repository.
+
+## Replays: watch a finished change being built
+
+When an agent hands you a finished feature, reviewing everything at once is tiring. A **replay** shows the same change in slow motion: the code is **typed block by block** while the voice explains what each block is for, how it fits the design, and what was tried and rejected, like a developer on a livestream.
+
+Ask your agent for it (*"show me a replay of what you just built"*), with the **`nautilus-replay`** skill installed. It works for uncommitted work, a commit, a range, or a branch or PR.
+
+- **It is the real code.** The agent doesn't write code into the replay. It names blocks, and Nautilus types the matching lines of the actual diff, in a read-only copy. Your files aren't touched, and the replay is frozen: it stays the same while the code moves on.
+- **The order is chosen for understanding**: the core idea first, then what uses it, edge cases, tests. It isn't the order the agent really worked in.
+- **Nothing is left out silently.** Changes that no step covered are listed at the end, with their diffs.
+- **Real or inferred reasons.** If the agent narrating didn't write the code, the panel says that the reasons are inferred.
+- **Commenting.** 💬 stops the replay and comments on the block you just saw; or select lines in the replayed file and choose **Comment on Selected Code** from the context menu. Comments are collected, and go to your agent together when you press **Send review**. Questions still go out right away with **Ask**.
+
+Everything else works as in a walkthrough: **Next**, **Back** and clicking a sentence or block replay from there, and code appears and disappears accordingly. `nautilus.replay.typingSpeed` sets the speed in characters per second (`0` shows each block at once). Requires a git repository.
 
 ## Detours: deviating from the walkthrough
 
@@ -208,6 +224,7 @@ Walkthroughs saved without a `commit` are pinned to the current HEAD. An agent t
 | `goto_step` | Navigate (`index`, `id`, `next`/`prev`/`first`/`last`) |
 | `upsert_step`, `remove_step` | Edit and extend the main path live (same `id` replaces; the learner gets a notice) |
 | `propose_plan`, `begin_step`, `present_change`, `review_step`, `finish_task` | Guided tasks: plan → one reviewed step at a time → wrap-up |
+| `prepare_replay` | Replays: freeze a finished change and get its diff, to rebuild it with `write` commands |
 | `add_detour`, `manage_detour` | Deviate: offer a side trip that answers a question and returns; take / return / keep / drop |
 | `present` | An aside right now, in the current step's discussion: text and commands that run immediately (also works with nothing loaded) |
 | `wait_for_event` | Long-poll for `quiz_answered`, `exercise_submitted`, `user_question`, `step_changed`, `walkthrough_finished`… (HTTP only. In opencode these are pushed instead) |
@@ -217,7 +234,7 @@ Over plain MCP the server can't push, so learner actions are queued for `wait_fo
 
 ## Commands & keys
 
-**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay This Beat**, **Toggle Spotlight** (`Ctrl/Cmd+Alt+L`), **Check Out the Walkthrough's Commit** / **Return from the Walkthrough's Commit**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Move Player to the Editor Area** / **Back to the Sidebar**, **Ask Agent About Selection** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Diagnose opencode Connection**, **Set opencode Server Password**, **Copy MCP Config**, **Install Agent Skills**, **Restart MCP Server**, **Show Log**.
+**Open Walkthrough…** (also in the explorer context menu on `*.walkthrough.json`), **Next / Previous Step** (`Ctrl/Cmd+Alt+]` / `[`), **Stop Narration** (`Ctrl/Cmd+Alt+.`), **Replay This Beat**, **Toggle Spotlight** (`Ctrl/Cmd+Alt+L`), **Check Out the Walkthrough's Commit** / **Return from the Walkthrough's Commit**, **Set Up Kokoro Voice**, **Pick Narration Voice**, **Try Pronunciation…**, **Move Player to the Editor Area** / **Back to the Sidebar**, **Ask Agent About Selection** (editor context menu), **Comment on Selected Code (Replay)** (editor context menu), **Copy 'Tutor Me' Prompt**, **Link Walkthrough to opencode Session…**, **Diagnose opencode Connection**, **Set opencode Server Password**, **Copy MCP Config**, **Install Agent Skills**, **Restart MCP Server**, **Show Log**.
 
 ## Architecture
 
@@ -226,6 +243,7 @@ src/core/        vscode-free, unit-tested under plain Node
   schema.ts      zod schemas: source of truth for types, JSON Schema, MCP tool inputs
   session.ts     walkthrough state machine (navigation, reached, editing, quiz/exercise progress, discussions)
   player.ts      step interpreter: shorthand expansion, scene fold, beats, playback
+  replay.ts      replays: old + new file merged along the diff, blocks, anchors, typing frames, coverage check
   events.ts      learner-event queue + long-poll
   tools.ts       transport-neutral tool definitions (shared by both transports)
   mcpServer.ts   stateless Streamable-HTTP MCP server over the Session
@@ -244,6 +262,7 @@ src/opencode/
 src/vscode/      editor side effects
   anchors.ts     symbol → match → lines resolution
   stage.ts       renders a scene: opens files and diffs, resolves anchors on either side
+  replay.ts      replays: freezing a change, the read-only documents, the typing animation
   spotlight.ts   dimming / colored highlight / inline-note decorations
   tts.ts         engine selection + fallback (Kokoro / OS / command)
   kokoroSetup.ts guided mlx-audio install

@@ -85,6 +85,10 @@ export class GitCheckpoints {
     try {
       if (fs.existsSync(realIndex)) {
         fs.copyFileSync(realIndex, tmpIndex);
+        // Git re-reads files as recent as the index itself, in case they changed in the same
+        // second. A newer copy would defeat that and miss quick, same-length edits.
+        const written = Math.floor(fs.statSync(realIndex).mtimeMs / 1000);
+        fs.utimesSync(tmpIndex, written, written);
       }
       const env = { GIT_INDEX_FILE: tmpIndex };
       await this.git(['add', '-A', '--', '.'], { env, cwd: this.top });
@@ -110,7 +114,8 @@ export class GitCheckpoints {
     const [nameStatus, numstat, patch] = await Promise.all([
       this.git(['diff', '--no-renames', '--name-status', from, target, ...scope]),
       this.git(['diff', '--no-renames', '--numstat', from, target, ...scope]),
-      this.git(['diff', '--no-renames', '--no-color', '-U3', from, target, ...scope]),
+      // Prefixes and tool spelled out: the user's git config may change them.
+      this.git(['diff', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', '-U3', from, target, ...scope]),
     ]);
     const counts = new Map<string, [number, number]>();
     for (const line of numstat.split('\n').filter(Boolean)) {
@@ -145,6 +150,7 @@ export class GitCheckpoints {
   /**
    * Resolve what a diff block shows: "abc123" (a commit), "A..B", "A...B"
    * (changes on B since it branched from A, like a PR), or "worktree".
+   * "A..worktree" and "A...worktree" include uncommitted changes.
    */
   async resolveRange(range: string): Promise<ResolvedRange> {
     await this.init();
@@ -160,6 +166,10 @@ export class GitCheckpoints {
     let to: string | undefined;
     if (r === 'worktree' || r === 'working') {
       from = await commit('HEAD').catch(emptyTree);
+    } else if (r.endsWith('...worktree')) {
+      from = (await this.git(['merge-base', await commit(r.slice(0, -'...worktree'.length)), await commit('HEAD')])).trim();
+    } else if (r.endsWith('..worktree')) {
+      from = await commit(r.slice(0, -'..worktree'.length));
     } else if (r.includes('...')) {
       const [a, b] = r.split('...');
       to = await commit(b || 'HEAD');
